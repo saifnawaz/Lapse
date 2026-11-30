@@ -786,37 +786,122 @@ async function renderPdfs(body, s) {
     signedIn() ? uploadForm(s) : null));
 }
 
-// Upload a PDF into this subject. If the same file is already here, ask first.
+// Upload a PDF, or 1-10 photos (one note), into this subject. If the same upload is already here, ask first.
+const MAX_PHOTOS = 10;
+const PHOTO_FILE = /\.(jpe?g|png|webp|heic|heif)$/i;
+const megabytes = (bytes) => `${(Math.ceil((bytes / (1024 * 1024)) * 10) / 10).toFixed(1)} MB`;
+
+// Shrink a photo in the browser (long side 2000 px, JPEG 80 %) so a whole upload fits the 4 MB limit.
+// A photo the browser can't draw (HEIC on most desktop browsers) is sent as it is: the server converts it.
+async function shrinkPhoto(file) {
+  try {
+    const bitmap = await createImageBitmap(file); // turned upright from the photo's EXIF
+    const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff"; // transparent PNGs: white paper, not black
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+    if (blob) return { blob, name: file.name.replace(/\.\w+$/, "") + ".jpg", preview: URL.createObjectURL(blob) };
+  } catch {
+    // fall through: send the original
+  }
+  return { blob: file, name: file.name, preview: null };
+}
+
 function uploadForm(s) {
-  const file = el("input", { type: "file", accept: ".pdf,application/pdf", required: true });
+  // image/* makes phones offer the camera ("Take photo") next to the gallery.
+  const file = el("input", { type: "file", accept: ".pdf,application/pdf,image/*,.heic,.heif", multiple: true,
+    "aria-label": "Choose a PDF or photos" });
   const button = btn("primary", "Upload and generate", { type: "submit" });
   const status = el("p", { class: "status" });
+  const chosen = el("div", { class: "chosen" });
+  let pdf = null;
+  let photos = []; // { blob, name, preview } in the order they'll be sent
+  const totalSize = () => photos.reduce((sum, p) => sum + p.blob.size, 0);
+
+  function showError(text) {
+    status.className = "status error";
+    status.textContent = text;
+  }
+
+  function move(i, by) {
+    [photos[i], photos[i + by]] = [photos[i + by], photos[i]];
+    renderChosen();
+  }
+
+  function renderChosen() {
+    const over = totalSize() > MAX_PDF_MB * 1024 * 1024;
+    button.disabled = over;
+    if (pdf) return setChildren(chosen, el("p", { class: "muted num" }, `${pdf.name} · ${megabytes(pdf.size)}`));
+    if (!photos.length) return setChildren(chosen);
+    setChildren(chosen,
+      el("ol", { class: "photo-list" }, photos.map((p, i) => el("li", { class: "photo" },
+        p.preview ? el("img", { src: p.preview, alt: `Photo ${i + 1}` }) : el("span", { class: "photo-raw num" }, p.name),
+        el("div", { class: "photo-bar" },
+          el("span", { class: "num" }, pad2(i + 1)),
+          el("button", { type: "button", class: "icon-btn", "aria-label": `Move photo ${i + 1} earlier`,
+            disabled: i === 0, onclick: () => move(i, -1) }, icon("back")),
+          el("button", { type: "button", class: "icon-btn", "aria-label": `Move photo ${i + 1} later`,
+            disabled: i === photos.length - 1, onclick: () => move(i, 1) }, icon("chevron")),
+          el("button", { type: "button", class: "icon-btn", "aria-label": `Remove photo ${i + 1}`,
+            onclick: () => { URL.revokeObjectURL(p.preview); photos.splice(i, 1); renderChosen(); } }, icon("x")))))),
+      el("p", { class: `muted num${over ? " error" : ""}` },
+        `${plural(photos.length, "photo")} · ${megabytes(totalSize())}`,
+        over ? ` · over the ${MAX_PDF_MB} MB limit, remove some` : ""));
+  }
+
+  file.addEventListener("change", async () => {
+    const picked = [...file.files];
+    file.value = ""; // so the same file can be picked again
+    status.textContent = "";
+    const pdfs = picked.filter((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name));
+    const images = picked.filter((f) => f.type.startsWith("image/") || PHOTO_FILE.test(f.name));
+    if (pdfs.length && (images.length || pdfs.length > 1 || photos.length)) {
+      return showError("Choose one PDF, or photos. Not both.");
+    }
+    if (pdfs.length) {
+      pdf = pdfs[0];
+      return renderChosen();
+    }
+    if (photos.length + images.length > MAX_PHOTOS) return showError(`Up to ${MAX_PHOTOS} photos in one upload.`);
+    pdf = null;
+    status.className = "status";
+    status.textContent = "Preparing photos…";
+    photos.push(...await Promise.all(images.map(shrinkPhoto)));
+    status.textContent = "";
+    renderChosen();
+  });
 
   async function send(force) {
     const form = new FormData();
-    form.append("file", file.files[0]);
+    if (pdf) form.append("file", pdf);
+    else photos.forEach((p) => form.append("photos", p.blob, p.name));
     form.append("subject", s.name); // subject is set automatically
     if (force) form.append("force", "true");
-    const res = await fetch("/generate", { method: "POST", body: form, headers: demoHeaders() });
+    const res = await fetch(pdf ? "/generate" : "/generate/photos", { method: "POST", body: form, headers: demoHeaders() });
     if (res.status === 409) {
       const data = await res.json();
-      if (!confirm(`${data.detail}\n\nGenerate notes from it again anyway?`)) return null;
+      if (!confirm(`${data.detail}\n\nGenerate notes again anyway?`)) return null;
       return send(true);
     }
     return readJson(res);
   }
 
-  const form = el("form", { class: "upload-form" }, file, button);
+  const form = el("form", { class: "upload-form" }, file, chosen, button);
   let loader = null;
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const size = file.files[0] ? file.files[0].size / (1024 * 1024) : 0;
-    if (size > MAX_PDF_MB) {
-      status.className = "status error";
-      status.textContent = `This PDF is ${(Math.ceil(size * 10) / 10).toFixed(1)} MB. The limit is ${MAX_PDF_MB} MB.`;
-      return;
+    if (!pdf && !photos.length) return showError("Choose a PDF or photos first.");
+    if (pdf && pdf.size > MAX_PDF_MB * 1024 * 1024) {
+      return showError(`This PDF is ${megabytes(pdf.size)}. The limit is ${MAX_PDF_MB} MB.`);
     }
     button.disabled = true;
+    file.disabled = true;
     loader = startLoader();
     status.className = "status";
     setChildren(status, loader.node, el("p", { class: "stages num" }, "Notes … · MCQs … · Flashcards …"));
@@ -832,17 +917,19 @@ function uploadForm(s) {
       }
     } catch (err) {
       loader.done();
-      status.className = "status error";
       // A network failure (server down) gives a TypeError with a vague message.
-      status.textContent = err instanceof TypeError ? "Could not reach the server." : err.message;
+      showError(err instanceof TypeError ? "Could not reach the server." : err.message);
     } finally {
       button.disabled = false;
+      file.disabled = false;
     }
   });
   return el("aside", { class: "card upload-box" },
     label("Upload"),
     el("h3", { class: "h3" }, "Add a lecture"),
-    el("p", { class: "muted" }, "One PDF at a time. You get notes, MCQs and flashcards for it."),
+    el("p", { class: "muted" },
+      "One PDF, or up to 10 photos of handwritten notes, a whiteboard or textbook pages (one note). " +
+      "You get notes, MCQs and flashcards for it."),
     form, limitNote("upload", "Uploads"), status);
 }
 
@@ -1252,7 +1339,7 @@ async function showPdf(sid, nid, tab) {
     section("page-head",
       el("div", { class: "page-head-grid" },
         el("div", {},
-          label(`PDF · ${subject.name}`),
+          label(`${/^From \d+ photos?$/.test(note.filename || "") ? "Photos" : "PDF"} · ${subject.name}`),
           el("h1", { class: "h1" }, note.topic || "Untitled"),
           el("p", { class: "muted num pdf-meta" },
             [note.filename, new Date(note.created_at).toLocaleDateString()].filter(Boolean).join(" · "))),
