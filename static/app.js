@@ -5,6 +5,7 @@
 //   #/s/3/pdf/12/flashcards   PDF 12 inside subject 3, Flashcards tab
 //   #/s/3/explain/Sets        AI explanation of the topic "Sets" in subject 3
 //   #/usage                   Gemini token usage per feature
+//   #/settings                account: email, today's usage, delete account
 // AI text is always inserted as text (never as HTML), so it can't inject anything.
 
 const app = document.getElementById("app");
@@ -46,72 +47,51 @@ async function readJson(res) {
 }
 
 async function api(path, options = {}) {
-  return readJson(await fetch(path, { ...options, headers: authHeaders(options.headers) }));
+  return readJson(await fetch(path, options));
 }
 
-// ---------- Guest or admin ----------
-// Guests get a random id in an httpOnly cookie from the server. The admin types the passcode
-// once (footer > Admin); it stays in sessionStorage and goes with every request as a header.
+// ---------- Guest or signed-in user ----------
+// Guests get a random id in an httpOnly cookie and see the read-only demo. Signing in with Google
+// gives an account of your own (session cookie, set by the server).
 
-const PASSCODE_KEY = "lapse-admin-passcode";
 const MAX_PDF_MB = 4;
-let ME = { admin: false, passcode_set: false };
+let ME = { user: null, admin: false, limits: null };
 
-function authHeaders(headers = {}) {
-  const code = sessionStorage.getItem(PASSCODE_KEY);
-  return code ? { ...headers, "X-Admin-Passcode": code } : headers;
-}
+const signedIn = () => Boolean(ME.user);
 
 async function loadMe() {
   try {
     ME = await api("/me");
   } catch {
-    ME = { admin: false, passcode_set: false };
+    ME = { user: null, admin: false, limits: null };
   }
-  if (!ME.admin) sessionStorage.removeItem(PASSCODE_KEY); // wrong or changed passcode
-  document.getElementById("demo-banner").hidden = ME.admin;
-  renderAdminSlot();
+  document.getElementById("demo-banner").hidden = signedIn();
+  renderAuthSlot();
 }
 
-// Footer: "Admin" opens a passcode field; when unlocked it shows "Admin · Sign out".
-function renderAdminSlot() {
-  const slot = document.getElementById("admin-slot");
-  if (!ME.passcode_set) return slot.replaceChildren();
-  if (ME.admin) {
-    slot.replaceChildren(el("span", { class: "admin-on" }, "Admin"),
-      el("a", { href: "#", class: "footer-link", onclick: signOut }, "Sign out"));
+// Header: "Sign in with Google" for guests; name (links to Settings) and "Sign out" for users.
+function renderAuthSlot() {
+  const slot = document.getElementById("auth-slot");
+  if (!signedIn()) {
+    slot.replaceChildren(btn("secondary", "Sign in with Google", { href: "/auth/login", small: true }));
     return;
   }
-  const input = el("input", { type: "password", placeholder: "Passcode", "aria-label": "Admin passcode",
-    autocomplete: "current-password", required: true });
-  const error = el("span", { class: "error" });
-  const form = el("form", { class: "admin-form", hidden: true },
-    input, btn("primary", "Unlock", { type: "submit", small: true }), error);
-  const link = el("a", { href: "#", class: "footer-link", onclick: (event) => {
-    event.preventDefault();
-    link.hidden = true;
-    form.hidden = false;
-    input.focus();
-  } }, "Admin");
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const res = await fetch("/admin/check", { method: "POST", headers: { "X-Admin-Passcode": input.value } });
-    if (!res.ok) {
-      error.textContent = "Wrong passcode.";
-      return;
-    }
-    sessionStorage.setItem(PASSCODE_KEY, input.value);
-    await loadMe();
-    route();
-  });
-  slot.replaceChildren(link, form);
+  slot.replaceChildren(
+    el("a", { href: "#/settings", class: "auth-name", title: ME.user.email }, ME.user.name),
+    btn("secondary", "Sign out", { small: true, onclick: signOut }));
 }
 
-async function signOut(event) {
-  event.preventDefault();
-  sessionStorage.removeItem(PASSCODE_KEY);
+async function signOut() {
+  await api("/auth/logout", { method: "POST" });
+  location.hash = "#/";
   await loadMe();
   route();
+}
+
+// "3 left today" for a daily limit (upload, more, ai), or null for the admin (no limits).
+function leftToday(kind) {
+  const q = ME.limits && ME.limits[kind];
+  return q ? `${q.left} left today` : null;
 }
 
 function postJson(path, body) {
@@ -237,6 +217,8 @@ async function route() {
       await showPdf(Number(parts[1]), Number(parts[3]), parts[4] || "notes");
     } else if (parts[0] === "usage") {
       await showUsage();
+    } else if (parts[0] === "settings") {
+      await showSettings();
     } else if (parts[0] === "s") {
       await showSubject(Number(parts[1]), parts[2] || "overview", parts[3]);
     } else {
@@ -277,10 +259,28 @@ async function showHome() {
         el("span", { class: "muted num" }, plural(subjects.length, "subject"))),
       el("div", { class: "grid-lined subject-grid" },
         subjects.map(subjectCard),
-        ME.admin ? newSubjectCard() : null),
+        signedIn() ? newSubjectCard() : null),
       subjects.length ? null : el("p", { class: "muted spaced" },
-        ME.admin ? "Create your first subject, then upload PDFs into it." : "No subjects yet.")),
+        signedIn() ? "Create your first subject and upload PDFs into it, or start from the demo subjects." : "No subjects yet."),
+      subjects.length || !signedIn() ? null : loadDemoButton()),
   );
+}
+
+// Copies the demo subjects (notes, MCQs, flashcards) into the signed-in user's own account.
+function loadDemoButton() {
+  const status = el("p", { class: "status" });
+  const button = btn("secondary", "Load demo subjects", { onclick: async () => {
+    button.disabled = true;
+    try {
+      await api("/demo/copy", { method: "POST" });
+      await route();
+    } catch (err) {
+      status.className = "status error";
+      status.textContent = err.message;
+      button.disabled = false;
+    }
+  } }, "plus");
+  return el("div", { class: "btn-row spaced" }, button, status);
 }
 
 // "Today" box: cards due across all subjects, weakest topic, score on the last quiz day.
@@ -378,7 +378,7 @@ async function showSubject(id, tab, extra) {
     section("page-head",
       el("div", { class: "page-head-grid" },
         el("div", {}, label("Subject"), el("h1", { class: "h1" }, subject.name),
-          ME.admin ? el("div", { class: "head-actions" },
+          signedIn() ? el("div", { class: "head-actions" },
             btn("secondary", "Rename", { small: true, onclick: () => renameSubject(subject) })) : null),
         el("div", { class: "grid-lined stats-3" },
           stat(accuracyText(subject.accuracy), "Score"),
@@ -465,10 +465,10 @@ function renderOverview(body, s) {
       el("p", {}, s.due_today
         ? `${plural(s.due_today, "card")} due today.`
         : s.pdf_count ? "No cards due. Practice the topics you miss most."
-          : ME.admin ? "Upload a lecture PDF to start." : "No PDFs in this subject yet."),
+          : signedIn() ? "Upload a lecture PDF to start." : "No PDFs in this subject yet."),
       el("div", { class: "btn-col" },
         s.due_today ? btn("primary", "Start Daily Revision", { href: `#/s/${s.id}/revision` }) : null,
-        s.pdf_count ? practiceButton : ME.admin ? btn("primary", "Upload a PDF", { href: `#/s/${s.id}/pdfs` }) : null),
+        s.pdf_count ? practiceButton : signedIn() ? btn("primary", "Upload a PDF", { href: `#/s/${s.id}/pdfs` }) : null),
       status)));
 }
 
@@ -512,7 +512,7 @@ async function renderExplain(body, s, topic) {
     el("div", { class: "section-head explain-head" },
       el("div", {}, label("Explain"), el("h2", { class: "h2" }, topic)),
       el("div", { class: "btn-row" },
-        ME.admin ? regen : null,
+        signedIn() ? regen : null,
         btn("primary", "Practice this topic", { href: practiceHref(s, topic), small: true }))),
     status,
     content);
@@ -538,8 +538,8 @@ async function renderPdfs(body, s) {
             el("span", { class: "num pdf-row-counts" }, `${plural(n.mcq_count, "MCQ")} · ${plural(n.card_count, "card")}`),
             icon("chevron"))))
         : el("p", { class: "muted" },
-            ME.admin ? "No PDFs yet. Upload one to get notes, a quiz and flashcards." : "No PDFs in this subject yet.")),
-    ME.admin ? uploadForm(s) : null));
+            signedIn() ? "No PDFs yet. Upload one to get notes, a quiz and flashcards." : "No PDFs in this subject yet.")),
+    signedIn() ? uploadForm(s) : null));
 }
 
 // Upload a PDF into this subject. If the same file is already here, ask first.
@@ -553,7 +553,7 @@ function uploadForm(s) {
     form.append("file", file.files[0]);
     form.append("subject", s.name); // subject is set automatically
     if (force) form.append("force", "true");
-    const res = await fetch("/generate", { method: "POST", body: form, headers: authHeaders() });
+    const res = await fetch("/generate", { method: "POST", body: form });
     if (res.status === 409) {
       const data = await res.json();
       if (!confirm(`${data.detail}\n\nGenerate notes from it again anyway?`)) return null;
@@ -576,6 +576,7 @@ function uploadForm(s) {
     status.textContent = "Reading the PDF and writing notes. This can take a minute.";
     try {
       const note = await send(false);
+      await loadMe(); // remaining uploads
       if (note) location.hash = `#/s/${s.id}/pdf/${note.id}`;
       else status.textContent = "";
     } catch (err) {
@@ -590,7 +591,7 @@ function uploadForm(s) {
     label("Upload"),
     el("h3", { class: "h3" }, "Add a lecture"),
     el("p", { class: "muted" }, "One PDF at a time. You get notes, MCQs and flashcards for it."),
-    form, status);
+    form, leftToday("upload") ? el("p", { class: "muted num limit-note" }, `Uploads: ${leftToday("upload")}`) : null, status);
 }
 
 // ---------- Subject: Quiz tab ----------
@@ -642,7 +643,7 @@ function pad2(n) {
 function runQuiz(container, questions, opts) {
   if (!questions.length) {
     container.replaceChildren(el("p", { class: "muted" },
-      ME.admin ? "No questions yet. Upload a PDF or generate more MCQs." : "No questions here yet."));
+      signedIn() ? "No questions yet. Upload a PDF or generate more MCQs." : "No questions here yet."));
     return;
   }
   const results = []; // {q, chosen, correct}
@@ -965,6 +966,7 @@ async function showPdf(sid, nid, tab) {
       status.textContent = "Writing new ones from the PDF. This can take a minute.";
       try {
         flashMessage = describe(await api(path, { method: "POST" }));
+        await loadMe(); // remaining "Generate more" runs
         await route();
       } catch (err) {
         status.className = "status error";
@@ -1003,13 +1005,14 @@ async function showPdf(sid, nid, tab) {
           stat(acc ? `${acc.accuracy}%` : "–", "Score"),
           stat(note.mcqs.length, "MCQs"),
           stat(note.card_count, "Cards"))),
-      ME.admin ? el("div", { class: "pdf-actions" },
+      signedIn() ? el("div", { class: "pdf-actions" },
         el("div", { class: "btn-row" },
           generateButton("More MCQs", `/notes/${nid}/mcqs`, (r) =>
             r.added ? `Added ${plural(r.added, "new MCQ")}.` : "No new MCQs this time (all were repeats). Try again."),
           generateButton("More flashcards", `/notes/${nid}/flashcards`, (r) =>
             r.added ? `Added ${plural(r.added, "new flashcard")}.` : "No new flashcards this time (all were repeats). Try again."),
           deleteButton),
+        leftToday("more") ? el("p", { class: "muted num limit-note" }, `Generate more: ${leftToday("more")}`) : null,
         status) : null,
       tabs(PDF_TABS.map(([key, text]) => [
         key, text, `#/s/${sid}/pdf/${nid}/${key}`,
@@ -1048,7 +1051,7 @@ async function renderNoteCards(body, nid) {
   const cards = await api(`/notes/${nid}/cards`);
   if (!cards.length) {
     body.append(el("p", { class: "muted" },
-      ME.admin ? "No flashcards yet. Click \"More flashcards\" above." : "No flashcards for this PDF yet."));
+      signedIn() ? "No flashcards yet. Click \"More flashcards\" above." : "No flashcards for this PDF yet."));
     return;
   }
   // Local "YYYY-MM-DD" (toISOString would give the UTC date, which can be a day off).
@@ -1093,6 +1096,60 @@ async function showUsage() {
                 r.avg_prompt, r.avg_output, r.avg_thinking].map((v) => el("td", { class: "num" }, n(v))))))))
         : el("p", { class: "muted" }, "No Gemini calls yet."),
       el("p", { class: "muted spaced" }, "Every call counts, including retries. Answers served from the cache use no tokens.")),
+  );
+}
+
+// ---------- Settings: account, today's usage, delete account ----------
+
+async function showSettings() {
+  setBreadcrumb([{ label: "Settings" }]);
+  await loadMe();
+  if (!signedIn()) {
+    app.replaceChildren(section("",
+      label("Settings"),
+      el("p", { class: "lede" }, "Sign in with Google to get your own subjects and settings."),
+      el("div", { class: "btn-row spaced" }, btn("primary", "Sign in with Google", { href: "/auth/login" }))));
+    return;
+  }
+  const limitRows = [["upload", "Uploads"], ["more", "Generate more"], ["ai", "New AI answers"]];
+  const resets = new Date(ME.resets_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const status = el("p", { class: "status" });
+  const deleteButton = btn("secondary", "Delete my account and data", { onclick: async () => {
+    if (!confirm("Delete your account? All your subjects, PDFs, notes, flashcards and progress are deleted. This can't be undone.")) return;
+    deleteButton.disabled = true;
+    try {
+      await api("/account", { method: "DELETE" });
+      location.hash = "#/";
+      await loadMe();
+      route();
+    } catch (err) {
+      status.className = "status error";
+      status.textContent = err.message;
+      deleteButton.disabled = false;
+    }
+  } }, "trash");
+
+  app.replaceChildren(
+    section("",
+      el("div", {}, label("Settings"), el("h1", { class: "h1" }, ME.user.name),
+        el("p", { class: "muted num" }, ME.user.email))),
+    section("body",
+      el("div", { class: "section-head" },
+        el("h2", { class: "h2" }, "Today's usage"),
+        el("span", { class: "muted num" }, ME.limits ? `Resets at ${resets}` : "Admin: no limits")),
+      ME.limits
+        ? el("div", { class: "table-wrap" }, el("table", { class: "usage" },
+            el("thead", {}, el("tr", {}, ["", "Used", "Limit", "Left"].map((h) => el("th", {}, h)))),
+            el("tbody", {}, limitRows.map(([kind, name]) => el("tr", {},
+              el("td", {}, name),
+              [ME.limits[kind].used, ME.limits[kind].limit, ME.limits[kind].left].map((v) => el("td", { class: "num" }, v)))))))
+        : null,
+      el("p", { class: "muted spaced" }, "Saved explanations and answers are free and don't count.")),
+    section("body",
+      el("h2", { class: "h2" }, "Delete account"),
+      el("p", { class: "muted spaced" }, "Removes your account, subjects, PDFs, notes, flashcards and progress."),
+      el("div", { class: "btn-row spaced" }, deleteButton),
+      status),
   );
 }
 

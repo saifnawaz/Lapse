@@ -11,7 +11,7 @@
 </head>
 <body>
   <div class="frame">
-    <p id="demo-banner" class="demo-banner" hidden>Demo — your progress is saved in this browser only.</p>
+    <p id="demo-banner" class="demo-banner" hidden>Demo mode. Sign in to save your own subjects.</p>
     <header class="topbar">
       <a href="#/" class="brand" aria-label="Home">
         <span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i><i class="off"></i><i></i><i></i><i></i><i class="off"></i></span>
@@ -22,6 +22,7 @@
         <a href="#/">Subjects</a>
         <a href="#/usage">Usage</a>
       </nav>
+      <div id="auth-slot" class="auth-slot"></div>
     </header>
 
     <!-- Every page is drawn here by app.js, based on the part of the URL after "#". -->
@@ -51,7 +52,6 @@
       </a>
       <div class="footer-right">
         <p class="footer-note">Lecture PDFs in. Notes, MCQs and flashcards out.</p>
-        <span id="admin-slot" class="admin-slot"></span>
       </div>
     </footer>
   </div>
