@@ -576,14 +576,16 @@ and the smaller text for generate more. Cached repeats of generate, explain and 
 - Only the schema differs (`BIGSERIAL`, case-insensitive unique indexes). Date grouping moved to Python so it works on both.
 - Tests always use SQLite; `tests/test_postgres.py` runs only when `DATABASE_URL` is set.
 
-## 52. Guests and per-user data
-- First visit: an httpOnly `lapse_uid` cookie with a random uuid. That id is the `user_id`.
-- Shared: subjects, notes, MCQs, cards, explanations. Per user: `attempts.user_id`, `card_state` (each user's SM-2 schedule; a card without a row is new, due today) and `ai_quota`.
-- The admin (passcode) is user `owner`, which also owns all progress from before guests existed. A login later just maps an account to a `user_id`.
+## 52. Guests, Google accounts and owners
+- Guests: an httpOnly `lapse_uid` cookie (random uuid) is their progress id. Signed in: Authlib does the Google code flow; a signed `lapse_session` cookie holds `users.id`.
+- Two ids per request: `current_user` (progress: user id or guest id) and `content_owner` (whose subjects/notes: user id, or None = demo).
+- `subjects`, `notes`, `explanations` have `user_id`; NULL = demo. `db.py` matches `COALESCE(user_id, '') = ?`, so another owner's row is simply not found (404). Cards follow their note.
+- First sign-in moves the guest's attempts and card_state to the user (the admin also gets the old `owner` progress). `copy_demo` copies demo subjects and re-points the user's progress to the copies.
 
-## 53. Admin passcode and AI limits
-- `ADMIN_PASSCODE` guards upload, generate more, delete, new/rename subject and Regenerate (`X-Admin-Passcode` header). Without it: local = admin, production = nobody.
-- `study_ai.before_call` runs right before a real Gemini request, never for a cached one. `app.spend_ai_call` counts one per action and refuses after 10 per guest or 200 in total per UTC day (429).
+## 53. Admin and daily limits
+- Admin = signed-in user whose verified Google email equals `ADMIN_EMAIL`; no limits.
+- `quota(user_id, day, kind, n)`: `upload` and `more` count successful actions; `ai`/`demo` count real Gemini calls via `study_ai.before_call` (cached answers are free).
+- Over a limit, `QuotaExceeded` becomes a 429 with what's left and when it resets (midnight UTC).
 
 ## 54. No disk writes in production
 - With Postgres, `/generate` keeps the PDF in memory: Gemini gets the bytes, the database gets the text. Nothing goes to `uploads/`.

@@ -6,7 +6,7 @@
 
 Copies subjects, notes (with MCQs and the PDFs' extracted text), flashcards, explanations,
 "why was I wrong" answers and the AI answer cache. With --with-progress also your attempts and
-card schedule; they stay under the owner id, so you see them after entering the admin passcode.
+card schedule; they stay under the owner id and move to the ADMIN_EMAIL account on its first sign-in.
 PDF files are not copied: production keeps only their text. Token usage history stays local.
 
 Runs in one transaction and stops if the Postgres database already has notes.

@@ -18,6 +18,9 @@ Works as a web app (FastAPI) or from the command line.
    ```
    GEMINI_API_KEY=your_key_here
    ```
+4. For Sign in with Google, set up a Google OAuth client (see [Google sign-in setup](#google-sign-in-setup))
+   and fill in `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET` and `ADMIN_EMAIL`.
+   Without them the app still runs, but only as a guest (demo).
 
 ## Run the web app
 
@@ -26,7 +29,7 @@ uvicorn app:app --reload
 ```
 
 Open http://127.0.0.1:8000. Results are saved in `notes.db` (SQLite) and uploaded PDFs in `uploads/`.
-Locally, with no `ADMIN_PASSCODE` in `.env`, you are the admin: upload, edit and delete work right away.
+Sign in with Google to upload and edit; your existing local content becomes the demo content.
 
 API docs are at http://127.0.0.1:8000/docs.
 
@@ -53,29 +56,32 @@ session. Cards are scheduled with the SM-2 spaced repetition algorithm (`srs.py`
 In quizzes, keys 1-4 pick an option and Enter goes to the next question.
 See `explanations.md` for how everything works.
 
-## Demo mode: guests and admin
+## Accounts: guests, signed-in users and the admin
 
-The deployed demo has two kinds of visitors:
+- **Guests** get a random id in an httpOnly cookie on their first visit. They see the read-only
+  **demo content** (subjects with no owner) and keep their own quiz answers, flashcard schedule and
+  progress. A banner says "Demo mode. Sign in to save your own subjects."
+- **Signed-in users** (Sign in with Google, header) get their own subjects. A new account starts empty,
+  with **Load demo subjects** to copy the demo into it. On the first sign-in the guest's progress moves
+  to the account. Every query is filtered by owner: someone else's subject, PDF or card is "not found" (404).
+- **The admin** is the signed-in user whose email equals `ADMIN_EMAIL`: same as a user, but no daily limits.
+- **Settings** (click your name): email, today's usage, and **Delete my account and data**.
 
-- **Guests** get a random id in an httpOnly cookie on their first visit. Notes, MCQs, flashcards and
-  explanations are shared demo content; quiz answers, the flashcard schedule (`card_state`), progress,
-  session reports and the Today box are per guest, so every visitor starts fresh and sees only their own.
-  A banner says "Demo — your progress is saved in this browser only."
-- **The admin** clicks **Admin** in the footer and enters `ADMIN_PASSCODE`. It is kept in
-  sessionStorage and sent as the `X-Admin-Passcode` header. Upload, generate more, delete, new subject,
-  rename subject and Regenerate need it; guests don't see those buttons. The admin's own progress is
-  stored as user `owner`. A real login later only has to map an account to a `user_id`.
+Daily limits per user (UTC day; defaults, change them with the env vars below): 5 uploads (max 4 MB),
+10 "Generate more" runs, 20 new AI answers (Explain, Why?, Practice; saved/cached answers are free).
+Guests get 10 new AI answers each, 200 for all guests together. Over a limit you get a 429 saying
+how many are left and when it resets.
 
-Guests can use Explain, Why? and Practice. Saved and cached answers are free; new AI answers are
-limited to 10 per guest and 200 for the whole demo per day (UTC), then a friendly message is shown.
-PDFs can be at most 4 MB.
-
-Routes marked * need the admin passcode when `ADMIN_PASSCODE` is set.
+Routes marked * need a signed-in user (401 for guests).
 
 | Method | Route         | What it does                          |
 |--------|---------------|---------------------------------------|
-| GET    | `/me`         | `{admin, passcode_set}`: what the page should show |
-| POST   | `/admin/check` | Test a passcode (403 if wrong) |
+| GET    | `/auth/login` | Redirect to Google |
+| GET    | `/auth/callback` | Google redirects back here; signs you in |
+| POST   | `/auth/logout` | Sign out |
+| GET    | `/me`         | `{user, admin, limits, resets_at}`: what the page should show |
+| DELETE | `/account` *  | Delete the account with all its subjects, PDFs and progress |
+| POST   | `/demo/copy` * | Copy the demo subjects into your account |
 | PATCH  | `/subjects/{id}` * | Rename a subject (`name`); an existing name merges the two |
 | GET    | `/subjects`   | Subject cards: PDFs, cards due today, accuracy |
 | POST   | `/subjects` * | Create a subject (`name`); returns the existing one if the name is taken |
@@ -98,10 +104,33 @@ Routes marked * need the admin passcode when `ADMIN_PASSCODE` is set.
 | GET    | `/cards/due`  | Flashcards due today or earlier (optional `?subject=`) |
 | POST   | `/cards/{id}/review` | Review one card (`quality` 0-5; the page sends 1 = Forgot, 4 = Remembered) |
 
+## Google sign-in setup
+
+1. Open https://console.cloud.google.com, create (or pick) a project.
+2. **APIs & Services > OAuth consent screen**: choose **External**, fill in the app name and your email,
+   add the scopes `openid`, `email` and `profile`. While it's in **Testing**, add yourself under **Test users**
+   (or click **Publish app** so anyone with a Google account can sign in).
+3. **APIs & Services > Credentials > Create credentials > OAuth client ID**, type **Web application**.
+   Under **Authorized redirect URIs** add one per place the app runs:
+   - `http://127.0.0.1:8000/auth/callback` (local; open the app at exactly this host)
+   - `https://<your-project>.vercel.app/auth/callback` (production)
+4. Copy the client ID and secret into the env vars:
+
+   | Name | Value |
+   |------|-------|
+   | `GOOGLE_CLIENT_ID` | the OAuth client ID |
+   | `GOOGLE_CLIENT_SECRET` | the OAuth client secret |
+   | `SESSION_SECRET` | a long random string, e.g. `python -c "import secrets; print(secrets.token_hex(32))"` (required in production; signs the login cookie) |
+   | `ADMIN_EMAIL` | your Google email: that account has no daily limits |
+   | `DAILY_UPLOADS`, `DAILY_GENERATE_MORE`, `DAILY_AI_ANSWERS`, `MAX_UPLOAD_MB` | optional; defaults 5, 10, 20 and 4 |
+
+Without `SESSION_SECRET` locally, a random one is used, so you are signed out when the server restarts.
+
 ## Renaming or merging subjects
 
 Subjects are matched ignoring case, so "discrete mathematics" joins "Discrete Mathematics".
-To merge two different names, use the rename script (it updates notes, quiz answers and flashcards):
+Signed-in users rename their own subjects on the subject page. To merge two demo subjects, use the
+rename script (it updates notes, quiz answers and flashcards):
 
 ```
 python rename_subject.py                                  # list subjects
@@ -148,14 +177,17 @@ to disk: uploaded PDFs are read in memory and only their text is stored.
    | `GEMINI_MODEL` | e.g. `gemini-3.6-flash` |
    | `GEMINI_FALLBACKS` | e.g. `gemini-3.5-flash,gemini-3.5-flash-lite` |
    | `DATABASE_URL` | the Neon connection string |
-   | `ADMIN_PASSCODE` | a long random passphrase (without it nobody can upload or edit) |
+   | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `ADMIN_EMAIL` | see [Google sign-in setup](#google-sign-in-setup) |
 
 5. **Deploy** (Deployments > Redeploy after adding the variables). The app does not create tables on Postgres
    (keeps cold starts fast): `migrate_to_postgres.py` creates them, or run `python db.py` once with
    `DATABASE_URL` set (also after adding a table). Without `DATABASE_URL` the app refuses to start on Vercel (its disk is read-only).
+   **Upgrading an existing database to accounts:** run `python db.py` with `DATABASE_URL` set *before*
+   deploying the new code. It adds the `users` and `quota` tables and the owner columns; existing
+   subjects and notes become the demo content. The app refuses to start without `SESSION_SECRET` on Postgres.
 6. Open `https://<your-project>.vercel.app/health`. It should show `{"ok": true, "db": "postgres"}`;
    `"sqlite"` means `DATABASE_URL` is missing, and status 503 with `"ok": false` means the database can't be reached.
-7. Open the site, click **Admin** in the footer, enter the passcode and upload a PDF to check everything.
+7. Open the site, click **Sign in with Google** (with the `ADMIN_EMAIL` account) and upload a PDF to check everything.
 
 Limits to know: Vercel accepts request bodies up to 4.5 MB (hence the 4 MB PDF limit), and a request can
 only run as long as your plan's function duration allows; first-time generation of a long PDF takes
