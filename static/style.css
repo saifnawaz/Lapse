@@ -536,6 +536,8 @@ a.subject-card:hover { background: var(--grey-1); }
 .auth-slot { display: flex; align-items: center; gap: var(--s3); font-size: 0.875rem; }
 .auth-name { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .auth-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+.role-badge { padding: 0.15rem 0.4rem; border: var(--line); font-family: var(--font-mono); font-size: 0.72rem;
+  font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; line-height: 1.2; }
 .head-actions { margin-top: var(--s4); }
 
 @media (max-width: 760px) {

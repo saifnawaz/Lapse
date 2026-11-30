@@ -6,6 +6,7 @@
 //   #/s/3/explain/Sets        AI explanation of the topic "Sets" in subject 3
 //   #/usage                   Gemini token usage per feature
 //   #/settings                account: email, today's usage, delete account
+//   #/demo/s/3...             admin only: the same subject pages, on the public demo content
 // AI text is always inserted as text (never as HTML), so it can't inject anything.
 
 const app = document.getElementById("app");
@@ -46,8 +47,13 @@ async function readJson(res) {
   return data;
 }
 
+// On #/demo/... pages the admin works on the demo content: every request says so with "X-Demo: 1".
+let DEMO = false;
+const S = () => (DEMO ? "#/demo/s" : "#/s");
+const demoHeaders = (headers = {}) => (DEMO ? { ...headers, "X-Demo": "1" } : headers);
+
 async function api(path, options = {}) {
-  return readJson(await fetch(path, options));
+  return readJson(await fetch(path, { ...options, headers: demoHeaders(options.headers) }));
 }
 
 // ---------- Guest or signed-in user ----------
@@ -78,6 +84,7 @@ function renderAuthSlot() {
   }
   slot.replaceChildren(
     el("a", { href: "#/settings", class: "auth-name", title: ME.user.email }, ME.user.name),
+    ME.admin ? el("span", { class: "role-badge" }, "Admin") : null,
     btn("secondary", "Sign out", { small: true, onclick: signOut }));
 }
 
@@ -88,10 +95,11 @@ async function signOut() {
   route();
 }
 
-// "3 left today" for a daily limit (upload, more, ai), or null for the admin (no limits).
-function leftToday(kind) {
+// Under Upload / Generate more: "Uploads: 3 left today", or "No limits (admin)".
+function limitNote(kind, name) {
   const q = ME.limits && ME.limits[kind];
-  return q ? `${q.left} left today` : null;
+  const text = ME.admin ? "No limits (admin)" : q ? `${name}: ${q.left} left today` : null;
+  return text ? el("p", { class: "muted num limit-note" }, text) : null;
 }
 
 function postJson(path, body) {
@@ -212,6 +220,8 @@ function setBreadcrumb(items) {
 async function route() {
   keyHandler = null;
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  DEMO = parts[0] === "demo";
+  if (DEMO) parts.shift();
   try {
     if (parts[0] === "s" && parts[2] === "pdf") {
       await showPdf(Number(parts[1]), Number(parts[3]), parts[4] || "notes");
@@ -239,7 +249,8 @@ window.addEventListener("hashchange", route);
 
 async function showHome() {
   setBreadcrumb([]);
-  const [subjects, today] = await Promise.all([api("/subjects"), api("/today")]);
+  const [subjects, today, demoSubjects] = await Promise.all([
+    api("/subjects"), api("/today"), ME.admin ? api("/subjects", { headers: { "X-Demo": "1" } }) : null]);
   app.replaceChildren(
     section("hero",
       el("div", { class: "hero-text" },
@@ -263,6 +274,14 @@ async function showHome() {
       subjects.length ? null : el("p", { class: "muted spaced" },
         signedIn() ? "Create your first subject and upload PDFs into it, or start from the demo subjects." : "No subjects yet."),
       subjects.length || !signedIn() ? null : loadDemoButton()),
+    demoSubjects ? section("subjects",
+      label("Admin"),
+      el("div", { class: "section-head" },
+        el("h2", { class: "h2" }, "Demo subjects (public)"),
+        el("span", { class: "muted num" }, plural(demoSubjects.length, "subject"))),
+      el("p", { class: "muted" }, "What guests see. Changes here are public."),
+      el("div", { class: "grid-lined subject-grid spaced" }, demoSubjects.map((s) => subjectCard(s, "#/demo/s"))))
+      : null,
   );
 }
 
@@ -285,6 +304,11 @@ function loadDemoButton() {
 
 // "Today" box: cards due across all subjects, weakest topic, score on the last quiz day.
 function todayBox(subjects, t) {
+  if (!subjects.length) {
+    return el("aside", { class: "today" },
+      el("div", { class: "today-head" }, el("span", { class: "label" }, "Today")),
+      el("p", { class: "muted today-empty" }, "No subjects yet"));
+  }
   const target = [...subjects].sort((a, b) => b.due_today - a.due_today)[0];
   const w = t.weakest;
   const last = t.last_score;
@@ -309,12 +333,12 @@ function todayBox(subjects, t) {
             el("small", { class: "muted num" }, `${last.correct}/${last.attempts}`))
         : el("span", { class: "muted" }, "–")),
     t.due && target
-      ? btn("primary", "Start revision", { href: `#/s/${target.id}/revision` })
+      ? btn("primary", "Start revision", { href: `${S()}/${target.id}/revision` })
       : el("p", { class: "muted today-empty" }, "Nothing due today."));
 }
 
-function subjectCard(s) {
-  return el("a", { class: "subject-card", href: `#/s/${s.id}` },
+function subjectCard(s, root = S()) {
+  return el("a", { class: "subject-card", href: `${root}/${s.id}` },
     el("div", { class: "subject-card-top" },
       el("h3", { class: "h3" }, s.name),
       icon("chevron")),
@@ -348,7 +372,7 @@ function newSubjectCard() {
     event.preventDefault();
     try {
       const subject = await postJson("/subjects", { name: input.value.trim() });
-      location.hash = `#/s/${subject.id}/pdfs`; // straight to uploading
+      location.hash = `${S()}/${subject.id}/pdfs`; // straight to uploading
     } catch (err) {
       error.textContent = err.message;
     }
@@ -368,16 +392,16 @@ const SUBJECT_TABS = [
 
 async function showSubject(id, tab, extra) {
   const subject = await api(`/subjects/${id}`);
-  setBreadcrumb([{ label: subject.name, href: `#/s/${id}` }]);
+  setBreadcrumb([{ label: subject.name, href: `${S()}/${id}` }]);
 
   const items = SUBJECT_TABS.map(([key, text]) => [
-    key, text, `#/s/${id}/${key}`, key === "revision" && subject.due_today ? subject.due_today : undefined,
+    key, text, `${S()}/${id}/${key}`, key === "revision" && subject.due_today ? subject.due_today : undefined,
   ]);
   const body = el("div", { class: "tab-body" });
   app.replaceChildren(
     section("page-head",
       el("div", { class: "page-head-grid" },
-        el("div", {}, label("Subject"), el("h1", { class: "h1" }, subject.name),
+        el("div", {}, label(DEMO ? "Demo subject (public)" : "Subject"), el("h1", { class: "h1" }, subject.name),
           signedIn() ? el("div", { class: "head-actions" },
             btn("secondary", "Rename", { small: true, onclick: () => renameSubject(subject) })) : null),
         el("div", { class: "grid-lined stats-3" },
@@ -408,19 +432,19 @@ async function renameSubject(subject) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
     });
-    if (location.hash === `#/s/${renamed.id}`) route();
-    else location.hash = `#/s/${renamed.id}`;
+    if (location.hash === `${S()}/${renamed.id}`) route();
+    else location.hash = `${S()}/${renamed.id}`;
   } catch (err) {
     alert(err.message);
   }
 }
 
 function explainHref(s, topic) {
-  return `#/s/${s.id}/explain/${encodeURIComponent(topic)}`;
+  return `${S()}/${s.id}/explain/${encodeURIComponent(topic)}`;
 }
 
 function practiceHref(s, topic) {
-  return `#/s/${s.id}/quiz/${encodeURIComponent(topic)}`;
+  return `${S()}/${s.id}/quiz/${encodeURIComponent(topic)}`;
 }
 
 // One topic row: name, bar, score, and Explain / Practice buttons.
@@ -446,7 +470,7 @@ function renderOverview(body, s) {
     status.textContent = "Writing new questions for your weak topics. This can take a minute.";
     try {
       const questions = await api(`/subjects/${s.id}/practice`, { method: "POST" });
-      runQuiz(body, questions, { title: "Practice: weak topics", backHref: `#/s/${s.id}` });
+      runQuiz(body, questions, { title: "Practice: weak topics", backHref: `${S()}/${s.id}` });
     } catch (err) {
       status.className = "status error";
       status.textContent = err.message;
@@ -467,8 +491,8 @@ function renderOverview(body, s) {
         : s.pdf_count ? "No cards due. Practice the topics you miss most."
           : signedIn() ? "Upload a lecture PDF to start." : "No PDFs in this subject yet."),
       el("div", { class: "btn-col" },
-        s.due_today ? btn("primary", "Start Daily Revision", { href: `#/s/${s.id}/revision` }) : null,
-        s.pdf_count ? practiceButton : signedIn() ? btn("primary", "Upload a PDF", { href: `#/s/${s.id}/pdfs` }) : null),
+        s.due_today ? btn("primary", "Start Daily Revision", { href: `${S()}/${s.id}/revision` }) : null,
+        s.pdf_count ? practiceButton : signedIn() ? btn("primary", "Upload a PDF", { href: `${S()}/${s.id}/pdfs` }) : null),
       status)));
 }
 
@@ -529,7 +553,7 @@ async function renderPdfs(body, s) {
         el("h2", { class: "h2" }, "Lecture PDFs"),
         el("span", { class: "muted num" }, plural(notes.length, "PDF"))),
       notes.length
-        ? el("div", { class: "list-lined" }, notes.map((n) => el("a", { class: "pdf-row", href: `#/s/${s.id}/pdf/${n.id}` },
+        ? el("div", { class: "list-lined" }, notes.map((n) => el("a", { class: "pdf-row", href: `${S()}/${s.id}/pdf/${n.id}` },
             icon("file"),
             el("div", { class: "pdf-row-main" },
               el("b", {}, n.topic || "Untitled"),
@@ -553,7 +577,7 @@ function uploadForm(s) {
     form.append("file", file.files[0]);
     form.append("subject", s.name); // subject is set automatically
     if (force) form.append("force", "true");
-    const res = await fetch("/generate", { method: "POST", body: form });
+    const res = await fetch("/generate", { method: "POST", body: form, headers: demoHeaders() });
     if (res.status === 409) {
       const data = await res.json();
       if (!confirm(`${data.detail}\n\nGenerate notes from it again anyway?`)) return null;
@@ -577,7 +601,7 @@ function uploadForm(s) {
     try {
       const note = await send(false);
       await loadMe(); // remaining uploads
-      if (note) location.hash = `#/s/${s.id}/pdf/${note.id}`;
+      if (note) location.hash = `${S()}/${s.id}/pdf/${note.id}`;
       else status.textContent = "";
     } catch (err) {
       status.className = "status error";
@@ -591,7 +615,7 @@ function uploadForm(s) {
     label("Upload"),
     el("h3", { class: "h3" }, "Add a lecture"),
     el("p", { class: "muted" }, "One PDF at a time. You get notes, MCQs and flashcards for it."),
-    form, leftToday("upload") ? el("p", { class: "muted num limit-note" }, `Uploads: ${leftToday("upload")}`) : null, status);
+    form, limitNote("upload", "Uploads"), status);
 }
 
 // ---------- Subject: Quiz tab ----------
@@ -604,7 +628,7 @@ async function renderSubjectQuiz(body, s, topic) {
     let url = `/subjects/${s.id}/quiz?n=${QUIZ_SIZE}`;
     if (topic) url += `&subtopic=${encodeURIComponent(topic)}`;
     const questions = await api(url);
-    runQuiz(body, questions, { title: topic ? `Practice: ${topic}` : "Mixed quiz", backHref: `#/s/${s.id}` });
+    runQuiz(body, questions, { title: topic ? `Practice: ${topic}` : "Mixed quiz", backHref: `${S()}/${s.id}` });
   }
   if (topic) return start();
   body.append(el("div", { class: "split" },
@@ -805,7 +829,7 @@ const REMEMBERED = 4;  // "Remembered" -> SM-2 quality 4
 
 async function renderRevisionTab(body, s) {
   const cards = await api(`/cards/due?subject=${encodeURIComponent(s.name)}`);
-  runRevision(body, cards, { backHref: `#/s/${s.id}` });
+  runRevision(body, cards, { backHref: `${S()}/${s.id}` });
 }
 
 function days(n) {
@@ -933,7 +957,7 @@ async function renderProgress(body, s) {
       label("Progress"),
       el("h2", { class: "h2" }, "No answers yet."),
       el("p", { class: "muted" }, "Take a quiz and each topic shows up here with its score."),
-      el("div", { class: "btn-row spaced" }, btn("primary", "Start a quiz", { href: `#/s/${s.id}/quiz` }))));
+      el("div", { class: "btn-row spaced" }, btn("primary", "Start a quiz", { href: `${S()}/${s.id}/quiz` }))));
     return;
   }
   const key = (cls, text) => el("span", { class: "legend-item" }, el("i", { class: `bar ${cls}` }), text);
@@ -951,7 +975,7 @@ let flashMessage = ""; // shown once on the next PDF page render (after "Generat
 
 async function showPdf(sid, nid, tab) {
   const [subject, note] = await Promise.all([api(`/subjects/${sid}`), api(`/notes/${nid}`)]);
-  setBreadcrumb([{ label: subject.name, href: `#/s/${sid}` }, { label: note.topic || "Untitled" }]);
+  setBreadcrumb([{ label: subject.name, href: `${S()}/${sid}` }, { label: note.topic || "Untitled" }]);
 
   const status = el("p", { class: "status" }, flashMessage);
   flashMessage = "";
@@ -983,7 +1007,7 @@ async function showPdf(sid, nid, tab) {
     if (!confirm("Delete this PDF? Its notes, quiz history and flashcards will also be deleted.")) return;
     try {
       await api(`/notes/${nid}`, { method: "DELETE" });
-      location.hash = `#/s/${sid}/pdfs`;
+      location.hash = `${S()}/${sid}/pdfs`;
     } catch (err) {
       status.className = "status error";
       status.textContent = err.message;
@@ -1012,10 +1036,10 @@ async function showPdf(sid, nid, tab) {
           generateButton("More flashcards", `/notes/${nid}/flashcards`, (r) =>
             r.added ? `Added ${plural(r.added, "new flashcard")}.` : "No new flashcards this time (all were repeats). Try again."),
           deleteButton),
-        leftToday("more") ? el("p", { class: "muted num limit-note" }, `Generate more: ${leftToday("more")}`) : null,
+        limitNote("more", "Generate more"),
         status) : null,
       tabs(PDF_TABS.map(([key, text]) => [
-        key, text, `#/s/${sid}/pdf/${nid}/${key}`,
+        key, text, `${S()}/${sid}/pdf/${nid}/${key}`,
         key === "quiz" ? note.mcqs.length : key === "flashcards" ? note.card_count : undefined,
       ]), tab)),
     section("body", body),
@@ -1025,11 +1049,11 @@ async function showPdf(sid, nid, tab) {
     const questions = note.mcqs.map((q, i) => ({
       ...q, note_id: nid, question_index: i, subtopic: q.subtopic || note.topic,
     }));
-    runQuiz(body, questions, { title: note.topic, backHref: `#/s/${sid}` });
+    runQuiz(body, questions, { title: note.topic, backHref: `${S()}/${sid}` });
   } else if (tab === "flashcards") {
     await renderNoteCards(body, nid);
   } else {
-    renderNotes(body, note, `#/s/${sid}/pdf/${nid}`);
+    renderNotes(body, note, `${S()}/${sid}/pdf/${nid}`);
   }
 }
 
@@ -1132,7 +1156,8 @@ async function showSettings() {
   app.replaceChildren(
     section("",
       el("div", {}, label("Settings"), el("h1", { class: "h1" }, ME.user.name),
-        el("p", { class: "muted num" }, ME.user.email))),
+        el("p", { class: "muted num" }, ME.user.email),
+        el("p", { class: "muted num" }, `Role: ${ME.admin ? "Admin" : "Student"}`))),
     section("body",
       el("div", { class: "section-head" },
         el("h2", { class: "h2" }, "Today's usage"),
