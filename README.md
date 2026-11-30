@@ -150,8 +150,9 @@ to disk: uploaded PDFs are read in memory and only their text is stored.
    | `DATABASE_URL` | the Neon connection string |
    | `ADMIN_PASSCODE` | a long random passphrase (without it nobody can upload or edit) |
 
-5. **Deploy** (Deployments > Redeploy after adding the variables). Tables are created on the first request
-   after each cold start. Without `DATABASE_URL` the app refuses to start on Vercel (its disk is read-only).
+5. **Deploy** (Deployments > Redeploy after adding the variables). The app does not create tables on Postgres
+   (keeps cold starts fast): `migrate_to_postgres.py` creates them, or run `python db.py` once with
+   `DATABASE_URL` set (also after adding a table). Without `DATABASE_URL` the app refuses to start on Vercel (its disk is read-only).
 6. Open `https://<your-project>.vercel.app/health`. It should show `{"ok": true, "db": "postgres"}`;
    `"sqlite"` means `DATABASE_URL` is missing, and status 503 with `"ok": false` means the database can't be reached.
 7. Open the site, click **Admin** in the footer, enter the passcode and upload a PDF to check everything.
