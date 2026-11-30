@@ -118,3 +118,24 @@ def test_admin_first_login_gets_owner_progress(demo, monkeypatch):
         uid = google_login(c, email="boss@example.com")
     assert db.progress(user_id=uid)[0]["attempts"] == 1
     assert db.progress() == []
+
+
+def test_demo_link_sets_mode_and_sign_out_clears_it():
+    with TestClient(app_module.app) as c:
+        assert c.get("/me").json()["demo_mode"] is False  # landing page
+        r = c.get("/demo", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/"
+        cookie = next(h for h in r.headers.get_list("set-cookie") if h.startswith("lapse_mode="))
+        assert cookie.startswith("lapse_mode=demo") and "httponly" in cookie.lower()
+        assert c.get("/me").json()["demo_mode"] is True
+
+        google_login(c)
+        c.post("/auth/logout")
+        me = c.get("/me").json()
+        assert me["user"] is None and me["demo_mode"] is False  # back to the landing page
+
+
+def test_privacy_link():
+    with TestClient(app_module.app) as c:
+        r = c.get("/privacy", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/#/privacy"

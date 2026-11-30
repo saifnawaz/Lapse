@@ -279,8 +279,28 @@ async def auth_callback(request: Request):
 
 @app.post("/auth/logout")
 def auth_logout(request: Request):
+    """Sign out; also forget "Try the demo", so the next visit starts at the landing page."""
     request.session.clear()
-    return {"ok": True}
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(MODE_COOKIE)
+    return response
+
+
+MODE_COOKIE = "lapse_mode"  # "demo" after "Try the demo": skip the landing page next time
+
+
+@app.get("/demo", include_in_schema=False)
+def try_demo(request: Request):
+    """"Try the demo" (and a shareable link): remember the choice, then open Home as a guest."""
+    response = RedirectResponse("/", status_code=303)
+    response.set_cookie(MODE_COOKIE, "demo", max_age=COOKIE_DAYS * 86400, httponly=True, samesite="lax",
+                        secure=is_https(request))
+    return response
+
+
+@app.get("/privacy", include_in_schema=False)
+def privacy():
+    return RedirectResponse("/#/privacy", status_code=303)
 
 
 @app.delete("/account", dependencies=[Depends(require_login)])
@@ -300,7 +320,8 @@ def me(request: Request):
     if user and not is_admin(request):
         limits = {kind: quota(request, kind) for kind in ("upload", "more", "ai")}
     return {"user": user and {"name": user["name"], "email": user["email"]}, "admin": is_admin(request),
-            "limits": limits, "resets_at": next_reset().isoformat()}
+            "limits": limits, "resets_at": next_reset().isoformat(),
+            "demo_mode": request.cookies.get(MODE_COOKIE) == "demo"}
 
 
 def saves_pdfs():
