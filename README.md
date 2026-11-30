@@ -77,7 +77,8 @@ See `explanations.md` for how everything works.
 
 First visit: a landing page with **Sign in with Google** and **Try the demo**. "Try the demo" (or the
 direct link `/demo`) sets the `lapse_mode=demo` cookie, so later visits open Home right away; signing out
-clears it and shows the landing page again. `/privacy` shows what is stored.
+clears it and shows the landing page again. `/login` always shows the sign-in page (the header's
+**Sign in** button in demo mode goes there; signed in, it says who you are). `/privacy` shows what is stored.
 
 - **Guests** get a random id in an httpOnly cookie on their first visit. They see the read-only
   **demo content** (subjects with no owner) and keep their own quiz answers, flashcard schedule and

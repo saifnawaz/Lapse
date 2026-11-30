@@ -139,3 +139,11 @@ def test_privacy_link():
     with TestClient(app_module.app) as c:
         r = c.get("/privacy", follow_redirects=False)
         assert r.status_code == 303 and r.headers["location"] == "/#/privacy"
+
+
+def test_login_link_opens_the_sign_in_page_even_in_demo_mode():
+    with TestClient(app_module.app) as c:
+        c.get("/demo")
+        r = c.get("/login", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/#/login"
+        assert c.get("/me").json()["demo_mode"] is True  # /login doesn't drop the demo choice

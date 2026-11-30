@@ -309,6 +309,12 @@ def privacy():
     return RedirectResponse("/#/privacy", status_code=303)
 
 
+@app.get("/login", include_in_schema=False)
+def login_page():
+    """The sign-in page, also for demo visitors and signed-in users (the header's "Sign in" goes here)."""
+    return RedirectResponse("/#/login", status_code=303)
+
+
 @app.delete("/account", dependencies=[Depends(require_login)])
 def delete_account(request: Request, uid: str = Depends(current_user)):
     """Settings > "Delete my account and data": everything the user owns, their progress and the account."""

@@ -7,6 +7,7 @@
 //   #/usage                   Gemini token usage per feature
 //   #/settings                account: email, today's usage, delete account
 //   #/privacy                 privacy page (/privacy redirects here)
+//   #/login                   the sign-in page, always (/login redirects here)
 // Home for a guest who hasn't signed in or picked "Try the demo" (/demo) is the landing page.
 //   #/demo/s/3...             admin only: the same subject pages, on the public demo content
 // AI text is always inserted as text (never as HTML), so it can't inject anything.
@@ -86,7 +87,7 @@ async function loadMe() {
 function renderAuthSlot() {
   const slot = document.getElementById("auth-slot");
   if (!signedIn()) {
-    setChildren(slot, btn("secondary", "Sign in with Google", { href: "/auth/login", small: true }));
+    setChildren(slot, btn("secondary", "Sign in", { href: "/login", small: true })); // the sign-in page, not Google directly
     return;
   }
   setChildren(slot, 
@@ -416,7 +417,8 @@ async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   DEMO = parts[0] === "demo";
   if (DEMO) parts.shift();
-  const landing = !parts.length && !signedIn() && !ME.demo_mode;
+  // The landing (sign-in) page: always at #/login, and on Home for a guest who hasn't picked the demo.
+  const landing = parts[0] === "login" || (!parts.length && !signedIn() && !ME.demo_mode);
   document.body.classList.toggle("landing-page", landing); // no header or demo banner on the landing page
   document.getElementById("demo-banner").hidden = signedIn() || (parts[0] === "privacy" && !ME.demo_mode);
   try {
@@ -1555,14 +1557,19 @@ function showLanding() {
         pixels()),
       el("ol", { class: "landing-points" }, points.map((text, i) =>
         el("li", {}, el("span", { class: "num" }, pad2(i + 1)), el("span", {}, text))))),
-    el("div", { class: "card landing-card" },
-      label("Start"),
-      el("div", { class: "btn-col" },
-        btn("primary", "Sign in with Google", { href: "/auth/login" }, "google"),
-        btn("secondary", "Try the demo", { href: "/demo" })),
-      el("p", { class: "muted landing-note" }, "No account needed. Progress stays in this browser."),
-      el("p", { class: "landing-legal" }, "We only use your name and email to sign you in. ",
-        el("a", { href: "#/privacy" }, "Privacy")))));
+    signedIn()
+      ? el("div", { class: "card landing-card" },
+          label("Signed in"),
+          el("p", {}, "You're signed in as ", el("b", {}, ME.user.name), "."),
+          el("div", { class: "btn-col spaced" }, btn("primary", "Go to your subjects", { href: "#/" })))
+      : el("div", { class: "card landing-card" },
+          label("Start"),
+          el("div", { class: "btn-col" },
+            btn("primary", "Sign in with Google", { href: "/auth/login" }, "google"),
+            btn("secondary", "Try the demo", { href: "/demo" })),
+          el("p", { class: "muted landing-note" }, "No account needed. Progress stays in this browser."),
+          el("p", { class: "landing-legal" }, "We only use your name and email to sign you in. ",
+            el("a", { href: "#/privacy" }, "Privacy")))));
 }
 
 function showPrivacy() {
