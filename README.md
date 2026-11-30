@@ -42,6 +42,9 @@ API docs are at http://127.0.0.1:8000/docs.
   - **Quiz**: 10 questions mixed from all PDFs in the subject; weak topics come up more often
   - **Daily Revision**: this subject's flashcards that are due today
   - **Progress**: an accuracy bar per topic, weakest first
+- **Flashcards tab**: answers hidden until you click a card (or **Show all answers**), a label per card
+  (New, Review today, Tomorrow, In X days) and **Study these cards** for this PDF's due cards.
+  Text between backticks in notes, MCQs, cards and explanations shows as `inline code`.
 - **PDF page** with tabs **Notes | Quiz | Flashcards**, plus **Generate more MCQs**,
   **Generate more flashcards** (new items are added, repeats skipped) and **Delete PDF**.
 - A breadcrumb at the top (Home › Subject › PDF) takes you back up.
@@ -68,6 +71,8 @@ See `explanations.md` for how everything works.
 - **The admin** is the signed-in user whose email equals `ADMIN_EMAIL`: no daily limits, an **Admin** badge
   in the header, and a **Demo subjects (public)** section on Home. Those pages (`#/demo/s/...`) send
   `X-Demo: 1`, so upload, generate more, rename and delete work on the demo; anyone else sending it gets 403.
+  **+ New demo subject** adds one; **Make public demo** / **Move to my subjects** on a subject page moves it
+  (`POST /subjects/{id}/move`, same id, progress kept; 409 if the name is taken there).
 - The Today box, Progress and weakest topic count only answers on subjects you can see (guests: the demo).
 - **Settings** (click your name): email, today's usage, and **Delete my account and data**.
 
