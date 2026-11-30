@@ -2,7 +2,9 @@ import json
 import sys
 from pathlib import Path
 
-from study_ai import GenerationError, generate, list_models, make_client, read_pdf, text_for_first_generate
+from study_ai import (
+    GenerationError, generate, generate_mcqs, list_models, make_client, read_pdf, text_for_first_generate,
+)
 
 OUTPUT_DIR = Path("output")
 
@@ -58,7 +60,10 @@ def main():
             sys.exit(f"File not found: {file_path}")
 
         content = file_path.read_bytes()
-        data = generate(client, file_path, content, text_for_first_generate(read_pdf(content)))
+        info = read_pdf(content)
+        data = generate(client, file_path, content, text_for_first_generate(info))  # notes
+        data["mcqs"] = generate_mcqs(client, data.get("subject"), data["topic"], data["notes"],
+                                     text=info["text"], gemini_file=data.get("gemini_file"))
     except GenerationError as e:
         sys.exit(str(e))
 

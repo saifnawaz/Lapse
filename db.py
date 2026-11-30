@@ -129,7 +129,8 @@ SQLITE_SCHEMA = [
     """CREATE TABLE IF NOT EXISTS ai_usage (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         feature TEXT, model TEXT, prompt_tokens INTEGER, output_tokens INTEGER,
-        thinking_tokens INTEGER, total_tokens INTEGER, created_at TEXT)""",
+        thinking_tokens INTEGER, total_tokens INTEGER, created_at TEXT,
+        attempt INTEGER, seconds REAL)""",
     """CREATE TABLE IF NOT EXISTS ai_cache (
         key TEXT PRIMARY KEY,  -- sha256 of feature + input
         feature TEXT, data TEXT, created_at TEXT)""",
@@ -175,6 +176,9 @@ POSTGRES_SCHEMA = [
     """CREATE TABLE IF NOT EXISTS ai_usage (
         id BIGSERIAL PRIMARY KEY, feature TEXT, model TEXT, prompt_tokens INTEGER, output_tokens INTEGER,
         thinking_tokens INTEGER, total_tokens INTEGER, created_at TEXT)""",
+    "ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS attempt INTEGER",
+    "ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS seconds DOUBLE PRECISION",
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS gemini_file TEXT",
     """CREATE TABLE IF NOT EXISTS ai_cache (
         key TEXT PRIMARY KEY, feature TEXT, data TEXT, created_at TEXT)""",
     # A guest's own "Practice weak topics" MCQs on a demo note (the demo note itself never changes).
@@ -221,9 +225,13 @@ def migrate(conn):
     # ALTER TABLE has no "IF NOT EXISTS".
     # source_text: the PDF's extracted text. NULL = not tried yet, "" = no usable text (scanned PDF).
     # user_id: the owner; NULL = demo content.
-    for column in ("filename", "pdf_path", "pdf_hash", "source_text", "user_id"):
+    # gemini_file: URI of the PDF uploaded to Gemini at first generate (reused by the MCQ/flashcard steps).
+    for column in ("filename", "pdf_path", "pdf_hash", "source_text", "user_id", "gemini_file"):
         if column not in columns("notes"):
             conn.execute(f"ALTER TABLE notes ADD COLUMN {column} TEXT")
+    for column, kind in (("attempt", "INTEGER"), ("seconds", "REAL")):
+        if column not in columns("ai_usage"):
+            conn.execute(f"ALTER TABLE ai_usage ADD COLUMN {column} {kind}")
     # Subjects and explanations were unique by name for everyone, now per owner. SQLite can't drop a
     # UNIQUE column constraint, so rebuild those two tables once (old rows become demo content).
     for table, cols in (("subjects", "id, name, created_at"), ("explanations", "id, subject, subtopic, data, created_at")):
@@ -391,8 +399,8 @@ def save_note(data, owner=None):
         ensure_subject(conn, subject, owner)
         note_id = conn.insert(
             """INSERT INTO notes (user_id, subject, topic, notes, mcqs, created_at, filename, pdf_path, pdf_hash,
-                                  source_text)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                  source_text, gemini_file)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 owner,
                 subject,
@@ -404,6 +412,7 @@ def save_note(data, owner=None):
                 data.get("pdf_path"),
                 data.get("pdf_hash"),
                 data.get("source_text"),
+                data.get("gemini_file"),
             ),
         )
         insert_cards(conn, note_id, subject, data.get("flashcards", []))
@@ -776,33 +785,36 @@ def save_why(note_id, question_index, chosen, text):
 # ---------- Token usage ----------
 
 def log_usage(feature, model, usage):
-    """Save the token counts of one Gemini call. usage: dict from study_ai.read_usage."""
+    """Save one Gemini call: token counts, which try it was and how many seconds it took (study_ai.log_usage)."""
     with connect() as conn:
         conn.execute(
             """INSERT INTO ai_usage
-               (feature, model, prompt_tokens, output_tokens, thinking_tokens, total_tokens, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               (feature, model, prompt_tokens, output_tokens, thinking_tokens, total_tokens, created_at, attempt, seconds)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (feature, model, usage["prompt_tokens"], usage["output_tokens"],
-             usage["thinking_tokens"], usage["total_tokens"], now()),
+             usage["thinking_tokens"], usage["total_tokens"], now(), usage.get("attempt"), usage.get("seconds")),
         )
 
 
 def usage_summary():
-    """Per feature: calls and tokens today and in total, and the average tokens per call.
+    """Per feature: calls and tokens today and in total, the average tokens per call and seconds per call.
 
     Added up in Python so "today" (local time) works the same on SQLite and Postgres.
     """
     with connect() as conn:
         rows = conn.execute(
-            "SELECT feature, prompt_tokens, output_tokens, thinking_tokens, total_tokens, created_at FROM ai_usage"
+            "SELECT feature, prompt_tokens, output_tokens, thinking_tokens, total_tokens, created_at, seconds FROM ai_usage"
         ).fetchall()
     day = today()
     features = {}
     for r in rows:
         f = features.setdefault(r["feature"], {
             "feature": r["feature"], "calls_today": 0, "tokens_today": 0, "calls": 0, "tokens": 0,
-            "prompt": 0, "output": 0, "thinking": 0,
+            "prompt": 0, "output": 0, "thinking": 0, "seconds": 0.0, "timed": 0,
         })
+        if r["seconds"] is not None:  # older rows have no time
+            f["seconds"] += r["seconds"]
+            f["timed"] += 1
         f["calls"] += 1
         f["tokens"] += r["total_tokens"] or 0
         f["prompt"] += r["prompt_tokens"] or 0
@@ -819,6 +831,7 @@ def usage_summary():
             "calls": n, "tokens": f["tokens"],
             "avg_prompt": round(f.pop("prompt") / n), "avg_output": round(f.pop("output") / n),
             "avg_thinking": round(f.pop("thinking") / n), "avg_total": round(f["tokens"] / n),
+            "avg_seconds": round(f["seconds"] / f["timed"], 1) if f["timed"] else None,
         })
     return sorted(result, key=lambda f: f["tokens"], reverse=True)
 

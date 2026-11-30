@@ -70,6 +70,7 @@ RESULT = {"subject": "Math", "topic": "T", "notes": ["n"], "flashcards": [],
 def user(note_id, monkeypatch, tmp_path):
     monkeypatch.setattr(app_module, "UPLOAD_DIR", tmp_path / "uploads")
     monkeypatch.setattr(app_module, "generate", lambda *a, **k: dict(RESULT))
+    monkeypatch.setattr(app_module, "generate_flashcards", lambda *a, **k: [{"front": f"F {db.now()}", "back": "B"}])
     monkeypatch.setattr(app_module, "generate_mcqs",
                         lambda *a, **k: [{"question": f"New {db.now()}", "options": ["A", "B", "C", "D"], "answer": 0}])
     monkeypatch.setitem(app_module.DAILY_LIMITS, "upload", 2)
@@ -108,7 +109,8 @@ def test_generate_more_limit(user):
     assert c.post(f"/notes/{own}/mcqs").status_code == 200
     r = c.post(f"/notes/{own}/mcqs")
     assert r.status_code == 429 and "(0 left)" in r.json()["detail"]
-    assert c.post(f"/notes/{own}/flashcards").status_code == 429  # same counter
+    assert c.post(f"/notes/{own}/flashcards").status_code == 200  # the first batch is part of the upload
+    assert c.post(f"/notes/{own}/flashcards").status_code == 429  # after that: the same counter
 
 
 def test_user_ai_answer_limit(user):

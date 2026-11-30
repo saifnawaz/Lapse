@@ -69,10 +69,7 @@ def test_validate_accepts_good_result():
 @pytest.mark.parametrize("break_it", [
     lambda d: d.pop("topic"),
     lambda d: d.update(notes="not a list"),
-    lambda d: d.pop("mcqs"),
-    lambda d: d.update(flashcards=None),
-    lambda d: d["mcqs"][0].pop("options"),
-    lambda d: d["mcqs"][0].update(answer=7),
+    lambda d: d.pop("notes"),
 ])
 def test_validate_rejects_bad_shapes(break_it):
     data = good_result()
@@ -90,12 +87,12 @@ def test_validate_rejects_non_object():
 
 def test_generate_unwraps_list_response(tmp_path):
     client = FakeClient([[good_result()]])
-    assert study_ai.generate(client, tmp_path / "x.pdf") == good_result()
+    assert study_ai.generate(client, tmp_path / "x.pdf") == {**good_result(), "gemini_file": None}
 
 
 def test_generate_retries_after_invalid_response(tmp_path):
     client = FakeClient([{"oops": True}, "not json", good_result()])
-    assert study_ai.generate(client, tmp_path / "x.pdf") == good_result()
+    assert study_ai.generate(client, tmp_path / "x.pdf") == {**good_result(), "gemini_file": None}
     assert client.calls == 3
 
 

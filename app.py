@@ -27,7 +27,7 @@ from context import least_covered, related_context
 from quiz import pick_questions, plan_practice
 from study_ai import (
     GenerationError, explain_topic, extract_text, generate, generate_flashcards, generate_mcqs,
-    generate_practice, make_client, read_pdf, shuffle_options, text_for_first_generate, why_wrong,
+    generate_practice, make_client, read_pdf, text_for_first_generate, why_wrong,
 )
 
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4"))  # Vercel accepts request bodies up to 4.5 MB
@@ -396,8 +396,8 @@ def generate_notes(
         data["subject"] = subject  # user's choice wins over Gemini's guess
     data.update(filename=file.filename, pdf_path=pdf_path, pdf_hash=pdf_hash, source_text=text)
 
-    data["mcqs"] = shuffle_options(data["mcqs"])
-    note_id = db.save_note(data, owner)
+    # Notes only, so the page opens quickly; the page then calls /notes/{id}/mcqs and /flashcards.
+    note_id = db.save_note({**data, "mcqs": [], "flashcards": []}, owner)
     count_use(request, "upload")
     return public_note(db.get_note(note_id, owner))
 
@@ -691,22 +691,26 @@ def call_ai(what, fn, *args, request=None, **kwargs):
 
 
 def generate_more(request, note_id, owner, generator, existing_of):
-    """Shared code for "Generate more MCQs / flashcards".
+    """Shared code for the MCQ/flashcard steps after an upload, and "Generate more MCQs / flashcards".
 
-    Sends the parts of the PDF's text that existing items cover least (the PDF itself only
-    if it has no text, the notes if there's no PDF). The generator drops repeats.
+    Sends the PDF already uploaded to Gemini if there is one, else the parts of the PDF's text that
+    existing items cover least (the PDF itself only if it has no text, the notes if there's no PDF).
+    The generator drops repeats. The first batch is part of the upload: no "Generate more" limit.
     """
     note = db.get_note(note_id, owner)
     if note is None:
         raise HTTPException(404, "Note not found.")
-    check_quota(request, "more")
     existing = existing_of(note)
+    first = not existing
+    if not first:
+        check_quota(request, "more")
     text = least_covered(source_text(note), existing, MORE_TEXT_CHARS)
     items = call_ai(
         "generate more", generator, note["subject"], note["topic"], note["notes"],
-        existing=existing, pdf_path=note["pdf_path"], text=text,
+        existing=existing, pdf_path=note["pdf_path"], text=text, gemini_file=note.get("gemini_file"),
     )
-    count_use(request, "more")
+    if not first:
+        count_use(request, "more")
     return note, items
 
 

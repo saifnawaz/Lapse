@@ -59,7 +59,7 @@ def test_latex_round_trips_through_json_and_the_database(tmp_path):
     data = result_with_math()
     client = FakeClient([json.dumps(data)])  # correctly escaped JSON, as asked
     parsed = study_ai.generate(client, tmp_path / "x.pdf")
-    assert parsed == data
+    assert parsed == {**data, "gemini_file": None}
     nid = db.save_note(parsed)
     note = db.get_note(nid)
     assert note["notes"] == data["notes"] and note["mcqs"] == data["mcqs"]

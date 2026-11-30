@@ -12,6 +12,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
@@ -22,7 +23,15 @@ load_dotenv()
 API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
 FALLBACKS = [m.strip() for m in os.getenv("GEMINI_FALLBACKS", "gemini-3.5-flash,gemini-3.5-flash-lite").split(",") if m.strip()]
-RETRIES = 3
+RETRIES = 3  # tries per model for a bad answer; a timeout or 503 gets one retry, then the next model
+# Gemini waits in one request stop before this, so Vercel's 300 s limit never kills a request silently.
+DEADLINE_SECONDS = 240
+
+try:  # the SDK may use httpx or its fork httpx2; a timeout from either is treated like a 503
+    import httpx2
+    TIMEOUTS = (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException)
+except ImportError:
+    TIMEOUTS = (TimeoutError, httpx.TimeoutException)
 MIN_CHARS_PER_PAGE = 100  # less than this on average = probably a scanned PDF: no usable text at all
 TEXT_ONLY_CHARS_PER_PAGE = 500  # first generate sends text only from this much per page, and no images
 MAX_TEXT_CHARS = 120_000  # about 30k tokens; longer material is cut
@@ -30,15 +39,16 @@ MAX_TEXT_CHARS = 120_000  # about 30k tokens; longer material is cut
 LITE_MODEL = os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite")
 
 # Per feature: use the lite model first?, the most output tokens it may write (the JSON
-# with room to spare; a cut-off answer is retried), and how much the model may "think".
-# MINIMAL is the lowest level; a model that doesn't accept a level is asked without one.
+# with room to spare; a cut-off answer is retried), how much the model may "think", and how many
+# seconds one call may take. MINIMAL is the lowest thinking level; a model that doesn't accept a
+# level is asked without one. MCQs keep LOW: their answer key must be right.
 TASKS = {
-    "generate": {"lite": False, "max_tokens": 8192, "thinking": "LOW"},
-    "more_mcqs": {"lite": False, "max_tokens": 4096, "thinking": "LOW"},
-    "practice": {"lite": False, "max_tokens": 6144, "thinking": "LOW"},
-    "explain": {"lite": False, "max_tokens": 4096, "thinking": "LOW"},
-    "flashcards": {"lite": True, "max_tokens": 3072, "thinking": "MINIMAL"},
-    "why_wrong": {"lite": True, "max_tokens": 1024, "thinking": "MINIMAL"},
+    "generate": {"lite": False, "max_tokens": 4096, "thinking": "LOW", "timeout": 90},  # notes only
+    "more_mcqs": {"lite": False, "max_tokens": 4096, "thinking": "LOW", "timeout": 60},
+    "practice": {"lite": False, "max_tokens": 6144, "thinking": "LOW", "timeout": 60},
+    "explain": {"lite": False, "max_tokens": 4096, "thinking": "LOW", "timeout": 30},
+    "flashcards": {"lite": True, "max_tokens": 3072, "thinking": "MINIMAL", "timeout": 60},
+    "why_wrong": {"lite": True, "max_tokens": 1024, "thinking": "MINIMAL", "timeout": 30},
 }
 
 # Called after every Gemini answer as usage_hook(feature, model, usage_dict).
@@ -71,10 +81,8 @@ def lit(text):
 
 
 PROMPT = f"""You are a study assistant for a university student. From the study material, return JSON:
-{{"subject": course name, "topic": short title, "notes": [8-12 bullets], "mcqs": [exactly 5 MCQ], "flashcards": [8-10 card]}}
-MCQ = {MCQ}
-card = {CARD}
-Simple English, keep formulas. Questions test understanding, not copied lines. Cards cover key definitions, formulas and ideas.
+{{"subject": course name, "topic": short title, "notes": [8-12 bullets]}}
+Simple English, keep formulas. The notes cover the key definitions, formulas and ideas.
 {MATH}"""
 
 FLASHCARD_PROMPT = """{source}
@@ -120,6 +128,10 @@ class BadResponse(ValueError):
     """The model answered, but not in the shape we asked for."""
 
 
+class FileError(GenerationError):
+    """Gemini can't read the attached file (broken, or an uploaded file that has expired)."""
+
+
 # $...$ or $$...$$ inside one JSON string (no quote in between), and a single backslash before a letter.
 MATH_SPAN = re.compile(r'\$\$[^"$]+\$\$|\$[^"$]+\$')
 LONE_BACKSLASH = re.compile(r"(?<!\\)\\(?=[A-Za-z])")
@@ -144,14 +156,12 @@ def check_list(data, key):
 
 
 def validate_notes(data):
-    """Raise BadResponse unless data looks like the main PROMPT's JSON."""
+    """Raise BadResponse unless data looks like the main PROMPT's JSON (notes only)."""
     if not isinstance(data, dict):
         raise BadResponse(f"expected an object, got {type(data).__name__}")
     if not isinstance(data.get("topic"), str):
         raise BadResponse('"topic" missing or not text')
-    for key in ("notes", "mcqs", "flashcards"):
-        check_list(data, key)
-    check_mcqs(data["mcqs"])
+    check_list(data, "notes")
 
 
 def validate_mcqs(data):
@@ -229,12 +239,15 @@ def read_usage(response):
     }
 
 
-def log_usage(feature, model, response):
-    """Hand the token counts to usage_hook. Logging must never break a request."""
+def log_usage(feature, model, response, attempt=1, seconds=None):
+    """Print one line per answered call and hand it to usage_hook. Logging must never break a request."""
+    usage = {**read_usage(response), "attempt": attempt, "seconds": seconds}
+    print(f"  {feature} {model} try {attempt}: {seconds or 0:.1f}s, {usage['total_tokens']} tokens "
+          f"({usage['thinking_tokens']} thinking)")
     if usage_hook is None:
         return
     try:
-        usage_hook(feature, model, read_usage(response))
+        usage_hook(feature, model, usage)
     except Exception as e:
         print(f"  Couldn't log token usage: {e}")
 
@@ -242,7 +255,8 @@ def log_usage(feature, model, response):
 def config_for(feature, thinking=True):
     """JSON output, plus the feature's output limit and thinking level from TASKS."""
     task = TASKS.get(feature, {})
-    config = {"response_mime_type": "application/json", "max_output_tokens": task.get("max_tokens")}
+    config = {"response_mime_type": "application/json", "max_output_tokens": task.get("max_tokens"),
+              "http_options": types.HttpOptions(timeout=task.get("timeout", 60) * 1000)}  # milliseconds
     if thinking and task.get("thinking"):
         config["thinking_config"] = types.ThinkingConfig(thinking_level=task["thinking"])
     return types.GenerateContentConfig(**config)
@@ -254,7 +268,8 @@ def models_for(feature):
     return list(dict.fromkeys(models))  # drop repeats, keep order
 
 
-def ask(client, model, contents, validate, feature="generate"):
+def ask(client, model, contents, validate, feature="generate", attempt=1):
+    started = time.monotonic()
     try:
         response = client.models.generate_content(model=model, contents=contents, config=config_for(feature))
     except errors.ClientError as e:
@@ -263,7 +278,7 @@ def ask(client, model, contents, validate, feature="generate"):
         print(f"  {model} doesn't accept the thinking setting, asking without it.")
         response = client.models.generate_content(
             model=model, contents=contents, config=config_for(feature, thinking=False))
-    log_usage(feature, model, response)  # before checking: a bad answer still cost tokens
+    log_usage(feature, model, response, attempt, round(time.monotonic() - started, 2))  # a bad answer still cost tokens
     try:
         data = unwrap(json.loads(fix_latex_escapes(response.text)))
     except json.JSONDecodeError:
@@ -291,25 +306,36 @@ def is_file_error(e):
 
 
 def ask_with_fallback(client, contents, validate, feature="generate"):
-    """Try the main model, then each fallback, with retries.
+    """Try the main model, then each fallback.
 
-    A bad answer (broken JSON or wrong shape) is retried.
-    A file error stops right away. Raises GenerationError if everything fails.
+    A bad answer (broken JSON or wrong shape) is retried. A 503 or a timeout is retried once, then
+    the next model is tried. A file error stops right away (FileError). Raises GenerationError if
+    everything fails, or when another try wouldn't finish within DEADLINE_SECONDS.
     """
     if before_call is not None:
         before_call(feature)
+    started = time.monotonic()
+    timeout = TASKS.get(feature, {}).get("timeout", 60)
     for model in models_for(feature):
+        busy = 0
         for attempt in range(1, RETRIES + 1):
+            if time.monotonic() - started + timeout > DEADLINE_SECONDS:
+                raise GenerationError("Gemini is very busy right now. Please try again in a minute.")
+            print(f"Asking {model} (try {attempt})...")
+            tried = time.monotonic()
             try:
-                print(f"Asking {model} (try {attempt})...")
-                return ask(client, model, contents, validate, feature)
-            except errors.ServerError:
-                print("  Server busy.")
-                time.sleep(attempt * 3)
+                return ask(client, model, contents, validate, feature, attempt)
+            except (errors.ServerError, *TIMEOUTS) as e:
+                what = "Server busy" if isinstance(e, errors.ServerError) else "Timed out"
+                print(f"  {feature} {model} try {attempt}: {what} after {time.monotonic() - tried:.1f}s.")
+                busy += 1
+                if busy == 2:
+                    break  # retried once: next model
+                time.sleep(2)
             except errors.ClientError as e:
                 print(f"  {model} failed: {describe(e)}")
                 if is_file_error(e):
-                    raise GenerationError(
+                    raise FileError(
                         f"Gemini couldn't read the uploaded file ({e.message or e.code}). "
                         "Check that it's a valid, non-empty PDF."
                     ) from e
@@ -463,14 +489,22 @@ def generate(client, file_path, content=None, text=""):
     if content is None and Path(file_path).is_file():
         content = Path(file_path).read_bytes()
     if not content:
-        return ask_with_fallback(client, [upload_file(client, file_path), PROMPT], validate_notes)
+        uploaded = upload_file(client, file_path)
+        return {**ask_with_fallback(client, [uploaded, PROMPT], validate_notes), "gemini_file": file_uri(uploaded)}
     # A scanned PDF: same bytes = same request, so the cache key uses the file's hash.
     request = f"pdf:{hashlib.sha256(content).hexdigest()}\n{PROMPT}"
     cached = from_cache("generate", request, validate_notes)
     if cached is not None:
         return cached  # not even uploaded
     uploaded = upload_file(client, file_path, content)
-    return cached_ask(client, [uploaded, PROMPT], validate_notes, "generate", request, fresh=True)
+    data = cached_ask(client, [uploaded, PROMPT], validate_notes, "generate", request, fresh=True)
+    return {**data, "gemini_file": file_uri(uploaded)}
+
+
+def file_uri(uploaded):
+    """The uploaded file's URI: the MCQ and flashcard steps attach it instead of uploading again.
+    Gemini keeps uploaded files for about 48 hours."""
+    return getattr(uploaded, "uri", None)
 
 
 def normalize(text):
@@ -490,40 +524,43 @@ def only_new(items, existing, key):
     return fresh
 
 
-def ask_more(client, template, validate, feature, subject, topic, notes, existing, pdf_path, text):
-    """Ask for more items: from the PDF's saved text, else the PDF file, else the notes."""
+def ask_more(client, template, validate, feature, subject, topic, notes, existing, pdf_path, text, gemini_file=None):
+    """Ask for more items: from the PDF already uploaded to Gemini (gemini_file, for PDFs sent as a file),
+    else the PDF's saved text, else the PDF file uploaded again, else the notes."""
     about = f'"{topic or "untitled"}" ({subject or "unknown subject"})'
+
+    def ask_with(source, contents, notes_block=""):
+        prompt = template.format(
+            source=source,
+            existing="\n".join(f"- {e}" for e in existing) or "- (none yet)",
+            notes=notes_block,
+        )
+        return ask_with_fallback(client, contents + [prompt], validate, feature)
+
+    attached = f"Use the attached study material on {about}."
+    if gemini_file:
+        try:
+            return ask_with(attached, [types.Part.from_uri(file_uri=gemini_file, mime_type="application/pdf")])
+        except FileError:
+            print("  The PDF uploaded earlier is gone from Gemini; using the text, the file or the notes.")
     if text:
-        source = f"Use the study material below on {about}."
-        notes_block = material(text)
-        contents = []
-    elif pdf_path and Path(pdf_path).exists():
-        source = f"Use the attached study material on {about}."
-        notes_block = ""
-        contents = [upload_file(client, pdf_path)]
-    else:
-        source = f"Use the study notes below on {about}."
-        notes_block = "\nNotes:\n" + "\n".join(f"- {n}" for n in notes)
-        contents = []
-    prompt = template.format(
-        source=source,
-        existing="\n".join(f"- {e}" for e in existing) or "- (none yet)",
-        notes=notes_block,
-    )
-    return ask_with_fallback(client, contents + [prompt], validate, feature)
+        return ask_with(f"Use the study material below on {about}.", [], material(text))
+    if pdf_path and Path(pdf_path).exists():
+        return ask_with(attached, [upload_file(client, pdf_path)])
+    return ask_with(f"Use the study notes below on {about}.", [], "\nNotes:\n" + "\n".join(f"- {n}" for n in notes))
 
 
-def generate_flashcards(client, subject, topic, notes, existing=(), pdf_path=None, text=""):
+def generate_flashcards(client, subject, topic, notes, existing=(), pdf_path=None, text="", gemini_file=None):
     """Make new flashcards that don't repeat the existing fronts."""
     data = ask_more(client, FLASHCARD_PROMPT, validate_flashcards, "flashcards",
-                    subject, topic, notes, existing, pdf_path, text)
+                    subject, topic, notes, existing, pdf_path, text, gemini_file)
     return only_new(data["flashcards"], existing, "front")
 
 
-def generate_mcqs(client, subject, topic, notes, existing=(), pdf_path=None, text=""):
+def generate_mcqs(client, subject, topic, notes, existing=(), pdf_path=None, text="", gemini_file=None):
     """Make new MCQs (options shuffled) that don't repeat the existing questions."""
     data = ask_more(client, MCQ_PROMPT, validate_mcqs, "more_mcqs",
-                    subject, topic, notes, existing, pdf_path, text)
+                    subject, topic, notes, existing, pdf_path, text, gemini_file)
     return shuffle_options(only_new(data["mcqs"], existing, "question"))
 
 
