@@ -8,7 +8,7 @@ from pypdf import PdfWriter
 import app as app_module
 import db
 import study_ai
-from conftest import google_login
+from conftest import USER, google_login
 
 
 def text_pdf(lines, image=False):
@@ -137,7 +137,7 @@ def test_upload_sends_text_not_pdf_and_stores_it(client, monkeypatch):
     assert "source_text" not in r.json()  # not sent to the page
     assert client.fake.uploads == 0
     assert len(recorder.contents) == 1 and "unordered collection" in recorder.contents[0]
-    assert "unordered collection" in db.get_note(r.json()["id"])["source_text"]
+    assert "unordered collection" in db.get_note(r.json()["id"], USER)["source_text"]
 
 
 def test_scanned_upload_sends_the_pdf(client, monkeypatch):
@@ -145,7 +145,7 @@ def test_scanned_upload_sends_the_pdf(client, monkeypatch):
     monkeypatch.setattr(study_ai, "ask_with_fallback", recorder)
     r = upload(client, blank_pdf())
     assert client.fake.uploads == 1 and recorder.contents[0] == "uploaded-pdf"
-    assert db.get_note(r.json()["id"])["source_text"] == ""
+    assert db.get_note(r.json()["id"], USER)["source_text"] == ""
 
 
 def test_more_mcqs_use_stored_text(client, monkeypatch):
@@ -162,13 +162,13 @@ def test_old_note_gets_text_from_saved_pdf_once(client, monkeypatch, tmp_path):
     pdf = tmp_path / "old.pdf"
     pdf.write_bytes(text_pdf(LINES))
     nid = db.save_note({"subject": "Math", "topic": "Sets", "notes": ["n"], "mcqs": [],
-                        "pdf_path": str(pdf)})  # saved before text extraction existed
-    assert db.get_note(nid)["source_text"] is None
+                        "pdf_path": str(pdf)}, USER)  # saved before text extraction existed
+    assert db.get_note(nid, USER)["source_text"] is None
     recorder = Recorder({"flashcards": []})
     monkeypatch.setattr(study_ai, "ask_with_fallback", recorder)
     client.post(f"/notes/{nid}/flashcards")
     assert "unordered collection" in recorder.contents[-1] and client.fake.uploads == 0
-    assert "unordered collection" in db.get_note(nid)["source_text"]  # stored for next time
+    assert "unordered collection" in db.get_note(nid, USER)["source_text"]  # stored for next time
 
 
 def test_page_headers_and_numbers_are_dropped():
@@ -213,7 +213,7 @@ def test_upload_with_image_sends_pdf_but_stores_text(client, monkeypatch):
     monkeypatch.setattr(study_ai, "ask_with_fallback", recorder)
     r = upload(client, text_pdf(FULL_PAGE, image=True))
     assert client.fake.uploads == 1 and recorder.contents[0] == "uploaded-pdf"
-    assert "unordered collection" in db.get_note(r.json()["id"])["source_text"]  # later calls use text
+    assert "unordered collection" in db.get_note(r.json()["id"], USER)["source_text"]  # later calls use text
 
 
 def test_upload_with_little_text_sends_pdf_but_stores_text(client, monkeypatch):
@@ -221,4 +221,4 @@ def test_upload_with_little_text_sends_pdf_but_stores_text(client, monkeypatch):
     monkeypatch.setattr(study_ai, "ask_with_fallback", recorder)
     r = upload(client, text_pdf(LINES))
     assert client.fake.uploads == 1
-    assert "unordered collection" in db.get_note(r.json()["id"])["source_text"]
+    assert "unordered collection" in db.get_note(r.json()["id"], USER)["source_text"]

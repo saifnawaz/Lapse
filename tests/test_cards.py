@@ -17,7 +17,6 @@ def flashcard(front, subtopic="Sets"):
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
     with TestClient(app) as c:
-        google_login(c)  # editing needs a signed-in user
         yield c
 
 
@@ -79,6 +78,7 @@ def test_review_errors(client, note_id):
 
 
 def test_generate_flashcards_unknown_note(client):
+    google_login(client)
     assert client.post("/notes/999/flashcards").status_code == 404
 
 

@@ -4,8 +4,11 @@ All SQL is written once with "?" placeholders and portable syntax. The few diffe
 (placeholders, new row ids, schema) are handled here, in connect() and init_db().
 Case-insensitive matching uses LOWER(a) = LOWER(b), which works on both.
 
-Shared demo content: subjects, notes (with MCQs), cards, explanations, why_wrong, ai_cache.
-Per-user data (user_id = a guest's cookie id, or OWNER): attempts, card_state, ai_quota.
+Content: subjects, notes (with MCQs), cards, explanations, why_wrong. Subjects, notes and explanations have
+an owner (user_id = a signed-in user's id as text); owner NULL = the read-only demo content guests see.
+Content functions take owner=None (demo) and match it with COALESCE(user_id, '') = owner or "".
+Cards and why_wrong belong to their note. ai_cache is keyed by its input, so it is shared safely.
+Per-user progress (user_id = a user's id, a guest's cookie id, or OWNER): attempts, card_state, ai_quota.
 """
 import atexit
 import json
@@ -111,14 +114,14 @@ SQLITE_SCHEMA = [
         ease REAL DEFAULT 2.5, interval_days INTEGER DEFAULT 0, repetitions INTEGER DEFAULT 0,
         due_date TEXT, last_reviewed TEXT)  -- schedule columns: only read by migrate() now""",
     """CREATE TABLE IF NOT EXISTS subjects (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE COLLATE NOCASE,  -- "math" and "Math" count as the same name
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT,
+        name TEXT COLLATE NOCASE,  -- "math" and "Math" count as the same name (unique per owner: migrate())
         created_at TEXT)""",
     """CREATE TABLE IF NOT EXISTS explanations (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT,
         subject TEXT COLLATE NOCASE, subtopic TEXT COLLATE NOCASE,
         data TEXT,  -- JSON: explanation, example, key_points
-        created_at TEXT, UNIQUE (subject, subtopic))""",
+        created_at TEXT)""",
     """CREATE TABLE IF NOT EXISTS why_wrong (
         note_id INTEGER REFERENCES notes(id), question_index INTEGER, chosen INTEGER,
         text TEXT, created_at TEXT, PRIMARY KEY (note_id, question_index, chosen))""",
@@ -142,7 +145,6 @@ SQLITE_SCHEMA = [
 POSTGRES_SCHEMA = [
     """CREATE TABLE IF NOT EXISTS subjects (
         id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, created_at TEXT)""",
-    "CREATE UNIQUE INDEX IF NOT EXISTS subjects_name_ci ON subjects (LOWER(name))",
     """CREATE TABLE IF NOT EXISTS notes (
         id BIGSERIAL PRIMARY KEY, subject TEXT, topic TEXT, notes TEXT, mcqs TEXT, created_at TEXT,
         filename TEXT, pdf_path TEXT, pdf_hash TEXT, source_text TEXT)""",
@@ -160,7 +162,6 @@ POSTGRES_SCHEMA = [
         due_date TEXT, last_reviewed TEXT, PRIMARY KEY (user_id, card_id))""",
     """CREATE TABLE IF NOT EXISTS explanations (
         id BIGSERIAL PRIMARY KEY, subject TEXT, subtopic TEXT, data TEXT, created_at TEXT)""",
-    "CREATE UNIQUE INDEX IF NOT EXISTS explanations_topic_ci ON explanations (LOWER(subject), LOWER(subtopic))",
     """CREATE TABLE IF NOT EXISTS why_wrong (
         note_id BIGINT, question_index INTEGER, chosen INTEGER, text TEXT, created_at TEXT,
         PRIMARY KEY (note_id, question_index, chosen))""",
@@ -173,6 +174,16 @@ POSTGRES_SCHEMA = [
         user_id TEXT, day TEXT, calls INTEGER, PRIMARY KEY (user_id, day))""",
     """CREATE TABLE IF NOT EXISTS users (
         id BIGSERIAL PRIMARY KEY, google_sub TEXT UNIQUE NOT NULL, email TEXT, name TEXT, created_at TEXT)""",
+    # Owners (added after launch; all statements are safe to run again). Names are unique per owner.
+    "ALTER TABLE subjects ADD COLUMN IF NOT EXISTS user_id TEXT",
+    "DROP INDEX IF EXISTS subjects_name_ci",
+    "CREATE UNIQUE INDEX IF NOT EXISTS subjects_owner_name ON subjects (COALESCE(user_id, ''), LOWER(name))",
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS user_id TEXT",
+    "CREATE INDEX IF NOT EXISTS notes_owner ON notes (user_id)",
+    "ALTER TABLE explanations ADD COLUMN IF NOT EXISTS user_id TEXT",
+    "DROP INDEX IF EXISTS explanations_topic_ci",
+    """CREATE UNIQUE INDEX IF NOT EXISTS explanations_owner_topic
+       ON explanations (COALESCE(user_id, ''), LOWER(subject), LOWER(subtopic))""",
 ]
 
 
@@ -191,12 +202,26 @@ def migrate(conn):
 
     (Postgres databases are created with the current schema and filled by migrate_to_postgres.py.)
     """
+    def columns(table):
+        return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
     # ALTER TABLE has no "IF NOT EXISTS".
-    columns = {row["name"] for row in conn.execute("PRAGMA table_info(notes)")}
     # source_text: the PDF's extracted text. NULL = not tried yet, "" = no usable text (scanned PDF).
-    for column in ("filename", "pdf_path", "pdf_hash", "source_text"):
-        if column not in columns:
+    # user_id: the owner; NULL = demo content.
+    for column in ("filename", "pdf_path", "pdf_hash", "source_text", "user_id"):
+        if column not in columns("notes"):
             conn.execute(f"ALTER TABLE notes ADD COLUMN {column} TEXT")
+    # Subjects and explanations were unique by name for everyone, now per owner. SQLite can't drop a
+    # UNIQUE column constraint, so rebuild those two tables once (old rows become demo content).
+    for table, cols in (("subjects", "id, name, created_at"), ("explanations", "id, subject, subtopic, data, created_at")):
+        if "user_id" not in columns(table):
+            conn.execute(f"ALTER TABLE {table} RENAME TO {table}_old")
+            conn.execute(next(sql for sql in SQLITE_SCHEMA if f"EXISTS {table} (" in sql))
+            conn.execute(f"INSERT INTO {table} ({cols}) SELECT {cols} FROM {table}_old")
+            conn.execute(f"DROP TABLE {table}_old")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS subjects_owner_name ON subjects (COALESCE(user_id, ''), LOWER(name))")
+    conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS explanations_owner_topic
+                    ON explanations (COALESCE(user_id, ''), LOWER(subject), LOWER(subtopic))""")
     if "user_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(attempts)")}:
         conn.execute("ALTER TABLE attempts ADD COLUMN user_id TEXT")
 
@@ -216,17 +241,17 @@ def migrate(conn):
             f"UPDATE {table} SET subject = ? WHERE subject IS NULL OR TRIM(subject) = ''",
             (UNCATEGORIZED,),
         )
-    # Register subjects that so far only existed as text on notes.
+    # Register demo subjects that so far only existed as text on notes (from before the subjects table).
     conn.execute(
         """INSERT OR IGNORE INTO subjects (name, created_at)
-           SELECT subject, MIN(created_at) FROM notes GROUP BY subject COLLATE NOCASE"""
+           SELECT subject, MIN(created_at) FROM notes WHERE user_id IS NULL GROUP BY subject COLLATE NOCASE"""
     )
-    # Use the registered spelling everywhere ("math" -> "Math").
+    # Use the registered demo spelling everywhere on demo content ("math" -> "Math").
+    demo = {"notes": "user_id IS NULL"}
     for table in ("notes", "attempts", "cards"):
-        conn.execute(
-            f"""UPDATE {table} SET subject = (SELECT name FROM subjects WHERE name = {table}.subject)
-                WHERE EXISTS (SELECT 1 FROM subjects WHERE name = {table}.subject)"""
-        )
+        is_demo = demo.get(table, "note_id IN (SELECT id FROM notes WHERE user_id IS NULL)")
+        registered = f"SELECT name FROM subjects WHERE user_id IS NULL AND name = {table}.subject"
+        conn.execute(f"UPDATE {table} SET subject = ({registered}) WHERE {is_demo} AND EXISTS ({registered})")
 
 
 def now():
@@ -240,43 +265,47 @@ def local_day(timestamp):
 
 # ---------- Subjects ----------
 
-def subject_names():
-    """All subject names, sorted."""
+def subject_names(owner=None):
+    """This owner's subject names, sorted."""
     with connect() as conn:
-        rows = conn.execute("SELECT name FROM subjects ORDER BY LOWER(name)").fetchall()
+        rows = conn.execute("SELECT name FROM subjects WHERE COALESCE(user_id, '') = ? ORDER BY LOWER(name)",
+                            (owner or "",)).fetchall()
     return [r["name"] for r in rows]
 
 
-def ensure_subject(conn, name):
-    """Create the subject if it doesn't exist yet. Returns its id."""
-    conn.execute("INSERT INTO subjects (name, created_at) VALUES (?, ?) ON CONFLICT DO NOTHING", (name, now()))
-    return conn.execute("SELECT id FROM subjects WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()["id"]
+def ensure_subject(conn, name, owner=None):
+    """Create the owner's subject if it doesn't exist yet. Returns its id."""
+    conn.execute("INSERT INTO subjects (user_id, name, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                 (owner, name, now()))
+    return conn.execute("SELECT id FROM subjects WHERE COALESCE(user_id, '') = ? AND LOWER(name) = LOWER(?)",
+                        (owner or "", name)).fetchone()["id"]
 
 
-def create_subject(name):
-    """Create a subject (or find the existing one with that name). Returns its id."""
-    name = canonical_subject(name)
+def create_subject(name, owner=None):
+    """Create a subject (or find the owner's existing one with that name). Returns its id."""
+    name = canonical_subject(name, owner)
     with connect() as conn:
-        return ensure_subject(conn, name)
+        return ensure_subject(conn, name, owner)
 
 
-def subject_summaries(subject_id=None, user_id=OWNER):
-    """Per subject: number of PDFs, this user's cards due today, quiz attempts/correct and accuracy %."""
-    sql = """
+def subject_summaries(subject_id=None, user_id=OWNER, owner=None):
+    """Per subject of this owner: number of PDFs, this user's cards due today, quiz attempts/correct, accuracy %."""
+    same_subject = "COALESCE(n.user_id, '') = COALESCE(s.user_id, '') AND LOWER(n.subject) = LOWER(s.name)"
+    sql = f"""
         SELECT s.id, s.name,
-               (SELECT COUNT(*) FROM notes n WHERE LOWER(n.subject) = LOWER(s.name)) AS pdf_count,
-               (SELECT COUNT(*) FROM cards c
+               (SELECT COUNT(*) FROM notes n WHERE {same_subject}) AS pdf_count,
+               (SELECT COUNT(*) FROM cards c JOIN notes n ON n.id = c.note_id
                   LEFT JOIN card_state cs ON cs.card_id = c.id AND cs.user_id = ?
-                  WHERE LOWER(c.subject) = LOWER(s.name) AND (cs.due_date IS NULL OR cs.due_date <= ?)) AS due_today,
+                  WHERE {same_subject} AND (cs.due_date IS NULL OR cs.due_date <= ?)) AS due_today,
                (SELECT COUNT(*) FROM attempts a
                   WHERE a.user_id = ? AND LOWER(a.subject) = LOWER(s.name)) AS attempts,
                (SELECT COALESCE(SUM(correct), 0) FROM attempts a
                   WHERE a.user_id = ? AND LOWER(a.subject) = LOWER(s.name)) AS correct
-        FROM subjects s
+        FROM subjects s WHERE COALESCE(s.user_id, '') = ?
     """
-    params = [user_id, today(), user_id, user_id]
+    params = [user_id, today(), user_id, user_id, owner or ""]
     if subject_id is not None:
-        sql += " WHERE s.id = ?"
+        sql += " AND s.id = ?"
         params.append(subject_id)
     sql += " ORDER BY LOWER(s.name)"
     with connect() as conn:
@@ -287,47 +316,52 @@ def subject_summaries(subject_id=None, user_id=OWNER):
     return rows
 
 
-def get_subject(subject_id, user_id=OWNER):
-    rows = subject_summaries(subject_id, user_id)
+def get_subject(subject_id, user_id=OWNER, owner=None):
+    """The owner's subject, or None (also when it belongs to someone else)."""
+    rows = subject_summaries(subject_id, user_id, owner)
     return rows[0] if rows else None
 
 
-def canonical_subject(subject):
-    """Reuse an existing spelling if one matches case-insensitively.
+def canonical_subject(subject, owner=None):
+    """Reuse the owner's existing spelling if one matches case-insensitively.
 
     "discrete mathematics" becomes "Discrete Mathematics" if that already exists.
     """
     subject = (subject or "").strip()
-    for existing in subject_names():
+    for existing in subject_names(owner):
         if existing.casefold() == subject.casefold():
             return existing
     return subject
 
 
-def rename_subject(old, new):
-    """Rename a subject everywhere (notes, attempts, cards, explanations), matching old case-insensitively.
+def rename_subject(old, new, owner=None):
+    """Rename one owner's subject everywhere (notes, attempts, cards, explanations), matching old case-insensitively.
 
     Use it to merge two subjects: rename_subject("discrete", "Discrete Mathematics").
     Returns how many rows changed in each table.
     """
     old, new = old.strip(), new.strip()
     if new.casefold() != old.casefold():  # a pure case fix keeps the new spelling
-        new = canonical_subject(new)
+        new = canonical_subject(new, owner)
+    mine, me = "COALESCE(user_id, '') = ?", owner or ""
     changed = {}
     with connect() as conn:
         if new.casefold() != old.casefold():
             # Merging: a topic explained in both subjects keeps the target's explanation.
             conn.execute(
-                """DELETE FROM explanations WHERE LOWER(subject) = LOWER(?) AND LOWER(subtopic) IN
-                   (SELECT LOWER(subtopic) FROM explanations WHERE LOWER(subject) = LOWER(?))""",
-                (old, new),
+                f"""DELETE FROM explanations WHERE {mine} AND LOWER(subject) = LOWER(?) AND LOWER(subtopic) IN
+                    (SELECT LOWER(subtopic) FROM explanations WHERE {mine} AND LOWER(subject) = LOWER(?))""",
+                (me, old, me, new),
             )
-        for table in ("notes", "attempts", "cards", "explanations"):
-            cur = conn.execute(f"UPDATE {table} SET subject = ? WHERE LOWER(subject) = LOWER(?)", (new, old))
+        their_notes = f"note_id IN (SELECT id FROM notes WHERE {mine})"
+        for table, owned in (("notes", mine), ("attempts", their_notes), ("cards", their_notes), ("explanations", mine)):
+            cur = conn.execute(f"UPDATE {table} SET subject = ? WHERE {owned} AND LOWER(subject) = LOWER(?)",
+                               (new, me, old))
             changed[table] = cur.rowcount
         # Subjects table: merge into the existing row, or rename the old one.
-        target = conn.execute("SELECT id FROM subjects WHERE LOWER(name) = LOWER(?)", (new,)).fetchone()
-        source = conn.execute("SELECT id FROM subjects WHERE LOWER(name) = LOWER(?)", (old,)).fetchone()
+        find = f"SELECT id FROM subjects WHERE {mine} AND LOWER(name) = LOWER(?)"
+        target = conn.execute(find, (me, new)).fetchone()
+        source = conn.execute(find, (me, old)).fetchone()
         if source and target and source["id"] != target["id"]:
             conn.execute("DELETE FROM subjects WHERE id = ?", (source["id"],))
         elif source:
@@ -337,15 +371,17 @@ def rename_subject(old, new):
 
 # ---------- Notes ----------
 
-def save_note(data):
-    """Save one generated result (and its flashcards, if any). Returns the new row id."""
-    subject = canonical_subject(data.get("subject", "")) or UNCATEGORIZED
+def save_note(data, owner=None):
+    """Save one generated result (and its flashcards, if any) for this owner. Returns the new row id."""
+    subject = canonical_subject(data.get("subject", ""), owner) or UNCATEGORIZED
     with connect() as conn:
-        ensure_subject(conn, subject)
+        ensure_subject(conn, subject, owner)
         note_id = conn.insert(
-            """INSERT INTO notes (subject, topic, notes, mcqs, created_at, filename, pdf_path, pdf_hash, source_text)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO notes (user_id, subject, topic, notes, mcqs, created_at, filename, pdf_path, pdf_hash,
+                                  source_text)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
+                owner,
                 subject,
                 data.get("topic", ""),
                 json.dumps(data.get("notes", []), ensure_ascii=False),
@@ -361,17 +397,17 @@ def save_note(data):
         return note_id
 
 
-def list_notes(subject=None):
-    """Short list of notes (newest first), without the notes/mcqs bodies."""
+def list_notes(subject=None, owner=None):
+    """Short list of the owner's notes (newest first), without the notes/mcqs bodies."""
     sql = """
         SELECT id, subject, topic, filename, created_at, mcqs,
                (SELECT COUNT(*) FROM cards WHERE cards.note_id = notes.id) AS card_count
-        FROM notes
+        FROM notes WHERE COALESCE(user_id, '') = ?
     """
-    params = ()
+    params = [owner or ""]
     if subject:
-        sql += " WHERE LOWER(subject) = LOWER(?)"
-        params = (subject,)
+        sql += " AND LOWER(subject) = LOWER(?)"
+        params.append(subject)
     sql += " ORDER BY id DESC"
     with connect() as conn:
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
@@ -380,9 +416,11 @@ def list_notes(subject=None):
     return rows
 
 
-def get_note(note_id):
+def get_note(note_id, owner=None):
+    """The owner's note, or None (also when it belongs to someone else)."""
     with connect() as conn:
-        row = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+        row = conn.execute("SELECT * FROM notes WHERE id = ? AND COALESCE(user_id, '') = ?",
+                           (note_id, owner or "")).fetchone()
     if row is None:
         return None
     note = dict(row)
@@ -391,21 +429,23 @@ def get_note(note_id):
     return note
 
 
-def subject_notes(subject):
-    """All notes of a subject (id, topic, notes list, source_text), oldest first."""
+def subject_notes(subject, owner=None):
+    """All notes of the owner's subject (id, topic, notes list, source_text), oldest first."""
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, topic, notes, source_text FROM notes WHERE LOWER(subject) = LOWER(?) ORDER BY id",
-            (subject,),
+            """SELECT id, topic, notes, source_text FROM notes
+               WHERE COALESCE(user_id, '') = ? AND LOWER(subject) = LOWER(?) ORDER BY id""",
+            (owner or "", subject),
         ).fetchall()
     return [{**dict(r), "notes": json.loads(r["notes"])} for r in rows]
 
 
-def subject_questions(subject):
-    """Every MCQ from every note in a subject, with where it came from."""
+def subject_questions(subject, owner=None):
+    """Every MCQ from every note in the owner's subject, with where it came from."""
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, topic, mcqs FROM notes WHERE LOWER(subject) = LOWER(?) ORDER BY id", (subject,)
+            "SELECT id, topic, mcqs FROM notes WHERE COALESCE(user_id, '') = ? AND LOWER(subject) = LOWER(?) ORDER BY id",
+            (owner or "", subject),
         ).fetchall()
     questions = []
     for row in rows:
@@ -437,12 +477,13 @@ def set_source_text(note_id, text):
         conn.execute("UPDATE notes SET source_text = ? WHERE id = ?", (text, note_id))
 
 
-def find_note_by_hash(subject, pdf_hash):
-    """A note in this subject made from the same PDF file, or None."""
+def find_note_by_hash(subject, pdf_hash, owner=None):
+    """A note in the owner's subject made from the same PDF file, or None."""
     with connect() as conn:
         row = conn.execute(
-            "SELECT id, topic FROM notes WHERE LOWER(subject) = LOWER(?) AND pdf_hash = ? LIMIT 1",
-            (subject, pdf_hash),
+            """SELECT id, topic FROM notes
+               WHERE COALESCE(user_id, '') = ? AND LOWER(subject) = LOWER(?) AND pdf_hash = ? LIMIT 1""",
+            (owner or "", subject, pdf_hash),
         ).fetchone()
     return dict(row) if row else None
 
@@ -553,7 +594,8 @@ def today():
     return date.today().isoformat()
 
 
-# A card with this user's schedule. A card the user never reviewed is new: due today.
+# The owner's cards with this user's schedule. A card the user never reviewed is new: due today.
+# Params: today, user_id, owner or "".
 CARD_SELECT = """
     SELECT c.id, c.note_id, c.front, c.back, c.subtopic, c.subject,
            COALESCE(cs.ease, 2.5) AS ease,
@@ -561,7 +603,9 @@ CARD_SELECT = """
            COALESCE(cs.repetitions, 0) AS repetitions,
            COALESCE(cs.due_date, ?) AS due_date,
            cs.last_reviewed
-    FROM cards c LEFT JOIN card_state cs ON cs.card_id = c.id AND cs.user_id = ?
+    FROM cards c JOIN notes n ON n.id = c.note_id
+    LEFT JOIN card_state cs ON cs.card_id = c.id AND cs.user_id = ?
+    WHERE COALESCE(n.user_id, '') = ?
 """
 
 
@@ -583,9 +627,10 @@ def save_cards(note_id, subject, cards):
         insert_cards(conn, note_id, subject, cards)
 
 
-def note_cards(note_id, user_id=OWNER):
+def note_cards(note_id, user_id=OWNER, owner=None):
     with connect() as conn:
-        rows = conn.execute(CARD_SELECT + " WHERE c.note_id = ? ORDER BY c.id", (today(), user_id, note_id)).fetchall()
+        rows = conn.execute(CARD_SELECT + " AND c.note_id = ? ORDER BY c.id",
+                            (today(), user_id, owner or "", note_id)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -594,16 +639,16 @@ def count_cards(note_id):
         return conn.execute("SELECT COUNT(*) AS n FROM cards WHERE note_id = ?", (note_id,)).fetchone()["n"]
 
 
-def get_card(card_id, user_id=OWNER):
+def get_card(card_id, user_id=OWNER, owner=None):
     with connect() as conn:
-        row = conn.execute(CARD_SELECT + " WHERE c.id = ?", (today(), user_id, card_id)).fetchone()
+        row = conn.execute(CARD_SELECT + " AND c.id = ?", (today(), user_id, owner or "", card_id)).fetchone()
     return dict(row) if row else None
 
 
-def due_cards(subject=None, on=None, user_id=OWNER):
-    """This user's cards due on the given day (default today) or earlier, oldest due first."""
-    sql = CARD_SELECT + " WHERE COALESCE(cs.due_date, ?) <= ?"
-    params = [today(), user_id, today(), on or today()]
+def due_cards(subject=None, on=None, user_id=OWNER, owner=None):
+    """The owner's cards due for this user on the given day (default today) or earlier, oldest due first."""
+    sql = CARD_SELECT + " AND COALESCE(cs.due_date, ?) <= ?"
+    params = [today(), user_id, owner or "", today(), on or today()]
     if subject:
         sql += " AND LOWER(c.subject) = LOWER(?)"
         params.append(subject)
@@ -628,25 +673,27 @@ def update_card(card_id, ease, interval_days, repetitions, due_date, user_id=OWN
 
 # ---------- AI tutor caches (shared) ----------
 
-def get_explanation(subject, subtopic):
+def get_explanation(subject, subtopic, owner=None):
     with connect() as conn:
         row = conn.execute(
-            "SELECT data, created_at FROM explanations WHERE LOWER(subject) = LOWER(?) AND LOWER(subtopic) = LOWER(?)",
-            (subject, subtopic),
+            """SELECT data, created_at FROM explanations
+               WHERE COALESCE(user_id, '') = ? AND LOWER(subject) = LOWER(?) AND LOWER(subtopic) = LOWER(?)""",
+            (owner or "", subject, subtopic),
         ).fetchone()
     return {**json.loads(row["data"]), "created_at": row["created_at"]} if row else None
 
 
-def save_explanation(subject, subtopic, data):
-    """Save (or replace, after "Regenerate") the explanation of one subtopic."""
+def save_explanation(subject, subtopic, data, owner=None):
+    """Save (or replace, after "Regenerate") the explanation of one subtopic of the owner's subject."""
     with connect() as conn:
         conn.execute(
-            "DELETE FROM explanations WHERE LOWER(subject) = LOWER(?) AND LOWER(subtopic) = LOWER(?)",
-            (subject, subtopic),
+            """DELETE FROM explanations
+               WHERE COALESCE(user_id, '') = ? AND LOWER(subject) = LOWER(?) AND LOWER(subtopic) = LOWER(?)""",
+            (owner or "", subject, subtopic),
         )
         conn.execute(
-            "INSERT INTO explanations (subject, subtopic, data, created_at) VALUES (?, ?, ?, ?)",
-            (subject, subtopic, json.dumps(data, ensure_ascii=False), now()),
+            "INSERT INTO explanations (user_id, subject, subtopic, data, created_at) VALUES (?, ?, ?, ?, ?)",
+            (owner, subject, subtopic, json.dumps(data, ensure_ascii=False), now()),
         )
 
 
@@ -795,6 +842,43 @@ def move_progress(from_user, to_user):
             (to_user, from_user),
         )
         conn.execute("DELETE FROM card_state WHERE user_id = ?", (from_user,))
+
+
+def copy_demo(owner):
+    """Copy the demo subjects this user doesn't have yet (with notes, MCQs and flashcards) into their account.
+
+    Their own quiz answers and card schedules on the demo copies move along (e.g. from before they signed in).
+    Returns how many subjects were copied.
+    """
+    copied = 0
+    with connect() as conn:
+        have = {r["name"].casefold() for r in conn.execute("SELECT name FROM subjects WHERE user_id = ?", (owner,))}
+        for subject in conn.execute("SELECT name FROM subjects WHERE user_id IS NULL ORDER BY id").fetchall():
+            if subject["name"].casefold() in have:
+                continue
+            ensure_subject(conn, subject["name"], owner)
+            copied += 1
+            notes = conn.execute("SELECT id FROM notes WHERE user_id IS NULL AND LOWER(subject) = LOWER(?) ORDER BY id",
+                                 (subject["name"],)).fetchall()
+            for note in notes:
+                new_note = conn.insert(
+                    """INSERT INTO notes (user_id, subject, topic, notes, mcqs, created_at, filename, pdf_path, pdf_hash,
+                                          source_text)
+                       SELECT ?, ?, topic, notes, mcqs, ?, filename, pdf_path, pdf_hash, source_text
+                       FROM notes WHERE id = ?""",
+                    (owner, subject["name"], now(), note["id"]),
+                )
+                conn.execute("UPDATE attempts SET note_id = ? WHERE user_id = ? AND note_id = ?",
+                             (new_note, owner, note["id"]))
+                for card in conn.execute("SELECT id FROM cards WHERE note_id = ? ORDER BY id", (note["id"],)).fetchall():
+                    new_card = conn.insert(
+                        """INSERT INTO cards (note_id, front, back, subtopic, subject, due_date)
+                           SELECT ?, front, back, subtopic, subject, due_date FROM cards WHERE id = ?""",
+                        (new_note, card["id"]),
+                    )
+                    conn.execute("UPDATE card_state SET card_id = ? WHERE user_id = ? AND card_id = ?",
+                                 (new_card, owner, card["id"]))
+    return copied
 
 
 if __name__ == "__main__":  # one-time schema setup, e.g. against the production DATABASE_URL

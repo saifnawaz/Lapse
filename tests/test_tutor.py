@@ -6,7 +6,7 @@ import app as app_module
 import db
 import study_ai
 from quiz import plan_practice
-from conftest import google_login
+from conftest import USER, google_login
 
 
 def mcq(question, subtopic, answer=0):
@@ -56,9 +56,9 @@ def fake_gemini(monkeypatch, *answers):
 def subject(client):
     """Math with two notes: Sets (2 questions) and Logic (1 question)."""
     db.save_note({"subject": "Math", "topic": "Sets", "notes": ["a set is a collection"],
-                  "mcqs": [mcq("What is a set?", "Sets"), mcq("What is a subset?", "Sets")]})
+                  "mcqs": [mcq("What is a set?", "Sets"), mcq("What is a subset?", "Sets")]}, USER)
     db.save_note({"subject": "Math", "topic": "Logic", "notes": ["p and q is true if both are"],
-                  "mcqs": [mcq("What is p and q?", "Logic")]})
+                  "mcqs": [mcq("What is p and q?", "Logic")]}, USER)
     return client.get("/subjects").json()[0]["id"]
 
 
@@ -117,7 +117,7 @@ def test_explain_gemini_failure_is_502_and_not_cached(client, subject, monkeypat
     monkeypatch.setattr(study_ai, "ask_with_fallback", fail)
     r = client.post(f"/subjects/{subject}/topics/Sets/explain")
     assert r.status_code == 502 and r.json()["detail"] == "All models failed."
-    assert db.get_explanation("Math", "Sets") is None
+    assert db.get_explanation("Math", "Sets", USER) is None
 
 
 # ---------- practice ----------

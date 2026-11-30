@@ -11,7 +11,6 @@ from conftest import google_login
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
     with TestClient(app) as c:
-        google_login(c)  # editing needs a signed-in user
         yield c
 
 
@@ -73,6 +72,7 @@ def names(client):
 # ---------- subject cards and overview ----------
 
 def test_create_subject(client):
+    google_login(client)
     r = client.post("/subjects", json={"name": "  Physics "})
     assert r.status_code == 200
     s = r.json()
@@ -84,6 +84,7 @@ def test_create_subject(client):
 
 
 def test_create_subject_rejects_empty_name(client):
+    google_login(client)
     assert client.post("/subjects", json={"name": ""}).status_code == 422
     assert client.post("/subjects", json={"name": "   "}).status_code == 400
 

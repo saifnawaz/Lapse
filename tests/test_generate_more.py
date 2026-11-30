@@ -8,7 +8,7 @@ import app as app_module
 import db
 import study_ai
 from study_ai import normalize, only_new
-from conftest import google_login
+from conftest import USER, google_login
 
 
 def mcq(question, answer=0):
@@ -64,7 +64,7 @@ def old_note(**extra):
     """A note saved before PDFs were kept: no pdf_path."""
     return db.save_note({"subject": "Math", "topic": "Sets", "notes": ["a set is a collection"],
                          "mcqs": [mcq("What is a set?")],
-                         "flashcards": [{"front": "Set", "back": "A collection"}], **extra})
+                         "flashcards": [{"front": "Set", "back": "A collection"}], **extra}, USER)
 
 
 # ---------- duplicate detection ----------
@@ -155,7 +155,7 @@ def test_more_flashcards_appends_and_skips_duplicates(client, fake_client, monke
 
 
 def test_flashcards_for_note_without_any(client, fake_client, monkeypatch):
-    nid = db.save_note({"subject": "Math", "topic": "Logic", "notes": ["p and q"], "mcqs": []})
+    nid = db.save_note({"subject": "Math", "topic": "Logic", "notes": ["p and q"], "mcqs": []}, USER)
     fake_gemini(monkeypatch, {"flashcards": [{"front": "AND", "back": "both true"}]})
     assert client.post(f"/notes/{nid}/flashcards").json() == {"added": 1, "card_count": 1}
 

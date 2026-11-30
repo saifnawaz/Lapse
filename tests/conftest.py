@@ -37,3 +37,6 @@ def google_login(client, sub="g-ann", email="ann@example.com", name="Ann", verif
 @pytest.fixture
 def login():
     return google_login
+
+
+USER = "1"  # the first signed-in user in a fresh test database

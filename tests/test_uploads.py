@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 import app as app_module
 import db
 from study_ai import GenerationError
-from conftest import google_login
+from conftest import USER, google_login
 
 PDF = b"%PDF-1.4 lecture one"
 
@@ -88,9 +88,9 @@ def test_duplicate_check_uses_hash_of_contents(client, monkeypatch):
     seen = {}
     real_find = db.find_note_by_hash
 
-    def spy(subject, pdf_hash):
+    def spy(subject, pdf_hash, owner):
         seen["hash"] = pdf_hash
-        return real_find(subject, pdf_hash)
+        return real_find(subject, pdf_hash, owner)
     monkeypatch.setattr(db, "find_note_by_hash", spy)
     upload(client, content=REAL_PDF)
     assert seen["hash"] == hashlib.sha256(REAL_PDF).hexdigest()

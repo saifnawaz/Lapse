@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 import db
 from app import app
-from conftest import google_login
+from conftest import USER, google_login
 
 
 @pytest.fixture
@@ -21,7 +21,7 @@ def make_note(client, subject, subtopic):
         "subject": subject, "topic": subtopic, "notes": ["n"],
         "mcqs": [{"question": "Q", "options": ["a", "b"], "answer": 0, "subtopic": subtopic}],
         "flashcards": [{"front": "F1", "back": "B1"}, {"front": "F2", "back": "B2"}],
-    })
+    }, USER)
     client.post("/attempts", json={"note_id": nid, "question_index": 0, "chosen": 0})
     return nid
 

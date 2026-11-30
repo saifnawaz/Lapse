@@ -185,6 +185,15 @@ def current_user(request: Request):
     return str(user["id"]) if user else request.state.guest_id
 
 
+def content_owner(request: Request):
+    """Whose subjects and notes this request sees: the signed-in user's, or None = the demo (guests).
+
+    Someone else's subject, note or card is simply not found (404), never 403.
+    """
+    user = signed_in_user(request)
+    return str(user["id"]) if user else None
+
+
 @app.get("/auth/login")
 async def auth_login(request: Request):
     if not os.getenv("GOOGLE_CLIENT_ID"):
@@ -249,6 +258,7 @@ def generate_notes(
     file: UploadFile = File(...),
     subject: str = Form(""),
     force: bool = Form(False),  # True = "yes, generate again" after a duplicate warning
+    owner: str | None = Depends(content_owner),
 ):
     if not (file.filename or "").lower().endswith(".pdf"):
         raise HTTPException(400, "Please upload a PDF file.")
@@ -263,9 +273,9 @@ def generate_notes(
 
     # Same bytes = same hash, so this finds the same PDF even if it was renamed.
     pdf_hash = hashlib.sha256(content).hexdigest()
-    subject = db.canonical_subject(subject)
+    subject = db.canonical_subject(subject, owner)
     if subject and not force:
-        existing = db.find_note_by_hash(subject, pdf_hash)
+        existing = db.find_note_by_hash(subject, pdf_hash, owner)
         if existing:
             return JSONResponse(status_code=409, content={
                 "detail": f'This PDF is already in {subject} as "{existing["topic"]}".',
@@ -302,8 +312,8 @@ def generate_notes(
     data.update(filename=file.filename, pdf_path=pdf_path, pdf_hash=pdf_hash, source_text=text)
 
     data["mcqs"] = shuffle_options(data["mcqs"])
-    note_id = db.save_note(data)
-    return public_note(db.get_note(note_id))
+    note_id = db.save_note(data, owner)
+    return public_note(db.get_note(note_id, owner))
 
 
 def public_note(note):
@@ -323,15 +333,15 @@ def source_text(note):
 # ---------- Subjects ----------
 
 @app.get("/subjects")
-def list_subjects(uid: str = Depends(current_user)):
+def list_subjects(uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Subject cards for the home page: name, PDFs, this user's cards due today and accuracy."""
-    return db.subject_summaries(user_id=uid)
+    return db.subject_summaries(user_id=uid, owner=owner)
 
 
 @app.get("/today")
-def today_summary(uid: str = Depends(current_user)):
+def today_summary(uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Home page "Today" box: cards due, weakest topic overall, score on the last quiz day."""
-    subjects = db.subject_summaries(user_id=uid)
+    subjects = db.subject_summaries(user_id=uid, owner=owner)
     ids = {s["name"].lower(): s["id"] for s in subjects}
     weakest = next(iter(db.progress(user_id=uid)), None)
     if weakest:
@@ -348,29 +358,29 @@ class NewSubject(BaseModel):
 
 
 @app.post("/subjects", dependencies=[Depends(require_login)])
-def create_subject(body: NewSubject):
+def create_subject(body: NewSubject, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Create a subject. If one with the same name (any case) exists, return that one."""
     if not body.name.strip():
         raise HTTPException(400, "Subject name can't be empty.")
-    return db.get_subject(db.create_subject(body.name))
+    return db.get_subject(db.create_subject(body.name, owner), uid, owner)
 
 
 @app.patch("/subjects/{subject_id}", dependencies=[Depends(require_login)])
-def rename_subject(subject_id: int, body: NewSubject, uid: str = Depends(current_user)):
+def rename_subject(subject_id: int, body: NewSubject, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Rename a subject; renaming to an existing subject's name merges the two."""
-    subject = db.get_subject(subject_id)
+    subject = db.get_subject(subject_id, owner=owner)
     if subject is None:
         raise HTTPException(404, "Subject not found.")
     if not body.name.strip():
         raise HTTPException(400, "Subject name can't be empty.")
-    db.rename_subject(subject["name"], body.name)
-    return db.get_subject(db.create_subject(body.name), uid)
+    db.rename_subject(subject["name"], body.name, owner)
+    return db.get_subject(db.create_subject(body.name, owner), uid, owner)
 
 
 @app.get("/subjects/{subject_id}")
-def get_subject(subject_id: int, uid: str = Depends(current_user)):
+def get_subject(subject_id: int, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Subject overview: the summary plus this user's 3 weakest topics."""
-    subject = db.get_subject(subject_id, uid)
+    subject = db.get_subject(subject_id, uid, owner)
     if subject is None:
         raise HTTPException(404, "Subject not found.")
     subject["weakest"] = db.progress(subject["name"], user_id=uid)[:3]
@@ -379,15 +389,13 @@ def get_subject(subject_id: int, uid: str = Depends(current_user)):
 
 @app.get("/subjects/{subject_id}/quiz")
 def subject_quiz(subject_id: int, n: int = Query(10, ge=1, le=50), subtopic: str | None = None,
-                 uid: str = Depends(current_user)):
+                 uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Mixed MCQs from all PDFs in a subject; weak topics come up more often.
 
     With ?subtopic=..., only that topic (used by the "Practice" buttons).
     """
-    subject = db.get_subject(subject_id)
-    if subject is None:
-        raise HTTPException(404, "Subject not found.")
-    questions = db.subject_questions(subject["name"])
+    subject = subject_or_404(subject_id, owner)
+    questions = db.subject_questions(subject["name"], owner)
     if subtopic:
         questions = [q for q in questions if q["subtopic"].casefold() == subtopic.casefold()]
     mastery = {
@@ -399,19 +407,19 @@ def subject_quiz(subject_id: int, n: int = Query(10, ge=1, le=50), subtopic: str
 
 # ---------- AI tutor ----------
 
-def subject_or_404(subject_id):
-    subject = db.get_subject(subject_id)
+def subject_or_404(subject_id, owner):
+    subject = db.get_subject(subject_id, owner=owner)
     if subject is None:
         raise HTTPException(404, "Subject not found.")
     return subject
 
 
-def topic_context(subject_name, topics):
+def topic_context(subject_name, topics, owner):
     """Only the note bullets and PDF text pieces about these topics (not the whole subject).
 
     topics: [(subtopic, [its question stems])]. Returns (bullets, chunks).
     """
-    notes = db.subject_notes(subject_name)
+    notes = db.subject_notes(subject_name, owner)
     if not any(n["notes"] for n in notes):
         raise HTTPException(400, "This subject has no notes yet. Upload a PDF first.")
     return related_context(notes, topics)
@@ -422,28 +430,27 @@ def stems_about(questions, subtopic):
 
 
 @app.post("/subjects/{subject_id}/topics/{subtopic:path}/explain")
-def explain(request: Request, subject_id: int, subtopic: str, regenerate: bool = False,
-            uid: str = Depends(current_user)):
+def explain(request: Request, subject_id: int, subtopic: str, regenerate: bool = False, owner: str | None = Depends(content_owner)):
     """Explain one subtopic from the subject's notes. Saved and shared, so the next time is instant.
 
     ?regenerate=true (admin only) asks Gemini again and replaces the saved explanation.
     """
     if regenerate:
         require_login(request)
-    subject = subject_or_404(subject_id)
+    subject = subject_or_404(subject_id, owner)
     subtopic = subtopic.strip()
     if not subtopic:
         raise HTTPException(400, "Topic can't be empty.")
     if not regenerate:
-        saved = db.get_explanation(subject["name"], subtopic)
+        saved = db.get_explanation(subject["name"], subtopic, owner)
         if saved:
             return {"subtopic": subtopic, **saved, "cached": True}
-    questions = db.subject_questions(subject["name"])
-    bullets, chunks = topic_context(subject["name"], [(subtopic, stems_about(questions, subtopic))])
+    questions = db.subject_questions(subject["name"], owner)
+    bullets, chunks = topic_context(subject["name"], [(subtopic, stems_about(questions, subtopic))], owner)
     data = call_ai("explain", explain_topic, subject["name"], subtopic, bullets, chunks,
                    fresh=regenerate, request=request)
-    db.save_explanation(subject["name"], subtopic, data)
-    return {"subtopic": subtopic, **db.get_explanation(subject["name"], subtopic), "cached": False}
+    db.save_explanation(subject["name"], subtopic, data, owner)
+    return {"subtopic": subtopic, **db.get_explanation(subject["name"], subtopic, owner), "cached": False}
 
 
 def topic_masteries(subject_name, questions, uid):
@@ -459,20 +466,21 @@ def topic_masteries(subject_name, questions, uid):
 
 @app.post("/subjects/{subject_id}/practice")
 def practice(request: Request, subject_id: int, n: int = Query(8, ge=5, le=10),
-             uid: str = Depends(current_user)):
+             uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Make n NEW MCQs for the weakest topics and return them as a quiz.
 
     They are saved as normal questions (marked "practice": true) on the note that
     already has the most questions about that topic, so answers count toward progress.
     """
-    subject = subject_or_404(subject_id)
-    questions = db.subject_questions(subject["name"])
+    subject = subject_or_404(subject_id, owner)
+    questions = db.subject_questions(subject["name"], owner)
     plan = plan_practice(topic_masteries(subject["name"], questions, uid), n)
     if not plan:
         raise HTTPException(400, "This subject has no questions yet. Upload a PDF first.")
     wanted = {topic.casefold() for topic, _ in plan}
     existing = [q["question"] for q in questions if q["subtopic"].casefold() in wanted]  # stems only
-    bullets, chunks = topic_context(subject["name"], [(t, stems_about(questions, t)) for t, _ in plan])
+    bullets, chunks = topic_context(subject["name"], [(t, stems_about(questions, t)) for t, _ in plan],
+                                    owner)
     mcqs = call_ai("practice", generate_practice, subject["name"], plan, bullets, existing, chunks,
                    request=request)
 
@@ -492,7 +500,7 @@ def practice(request: Request, subject_id: int, n: int = Query(8, ge=5, le=10),
     for note_id, new in by_note.items():
         start = db.add_mcqs(note_id, new) - len(new)
         added += [(note_id, start + i) for i in range(len(new))]
-    fresh = {(q["note_id"], q["question_index"]): q for q in db.subject_questions(subject["name"])}
+    fresh = {(q["note_id"], q["question_index"]): q for q in db.subject_questions(subject["name"], owner)}
     return [fresh[key] for key in added]
 
 
@@ -503,9 +511,9 @@ class WhyRequest(BaseModel):
 
 
 @app.post("/why")
-def why(request: Request, body: WhyRequest):
+def why(request: Request, body: WhyRequest, owner: str | None = Depends(content_owner)):
     """Why was my answer wrong? Saved per (question, chosen option)."""
-    note = db.get_note(body.note_id)
+    note = db.get_note(body.note_id, owner)
     if note is None:
         raise HTTPException(404, "Note not found.")
     if not 0 <= body.question_index < len(note["mcqs"]):
@@ -530,13 +538,13 @@ def usage():
 
 
 @app.get("/notes")
-def list_notes(subject: str | None = None):
-    return db.list_notes(subject)
+def list_notes(subject: str | None = None, owner: str | None = Depends(content_owner)):
+    return db.list_notes(subject, owner)
 
 
 @app.get("/notes/{note_id}")
-def get_note(note_id: int, uid: str = Depends(current_user)):
-    note = db.get_note(note_id)
+def get_note(note_id: int, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
+    note = db.get_note(note_id, owner)
     if note is None:
         raise HTTPException(404, "Note not found.")
     note["accuracy"] = db.note_accuracy(note_id, uid)  # None if this user never tried the quiz
@@ -545,9 +553,9 @@ def get_note(note_id: int, uid: str = Depends(current_user)):
 
 
 @app.delete("/notes/{note_id}", dependencies=[Depends(require_login)])
-def delete_note(note_id: int):
+def delete_note(note_id: int, owner: str | None = Depends(content_owner)):
     """Delete a note together with its quiz attempts, flashcards and saved PDF."""
-    deleted = db.delete_note(note_id)
+    deleted = db.delete_note(note_id) if db.get_note(note_id, owner) else None
     if deleted is None:
         raise HTTPException(404, "Note not found.")
     remove_pdf_if_unused(deleted["pdf_path"])
@@ -574,13 +582,13 @@ def call_ai(what, fn, *args, request=None, **kwargs):
         ai_caller.reset(token)
 
 
-def generate_more(note_id, generator, existing_of):
+def generate_more(note_id, owner, generator, existing_of):
     """Shared code for "Generate more MCQs / flashcards".
 
     Sends the parts of the PDF's text that existing items cover least (the PDF itself only
     if it has no text, the notes if there's no PDF). The generator drops repeats.
     """
-    note = db.get_note(note_id)
+    note = db.get_note(note_id, owner)
     if note is None:
         raise HTTPException(404, "Note not found.")
     existing = existing_of(note)
@@ -592,10 +600,10 @@ def generate_more(note_id, generator, existing_of):
 
 
 @app.post("/notes/{note_id}/flashcards", dependencies=[Depends(require_login)])
-def make_flashcards(note_id: int):
+def make_flashcards(note_id: int, owner: str | None = Depends(content_owner)):
     """Add new flashcards to a note (old ones are kept, duplicates skipped)."""
     note, cards = generate_more(
-        note_id, generate_flashcards, lambda n: [c["front"] for c in db.note_cards(note_id)]
+        note_id, owner, generate_flashcards, lambda n: [c["front"] for c in db.note_cards(note_id, owner=owner)]
     )
     before = db.count_cards(note_id)
     db.save_cards(note_id, note["subject"], cards)
@@ -604,19 +612,19 @@ def make_flashcards(note_id: int):
 
 
 @app.post("/notes/{note_id}/mcqs", dependencies=[Depends(require_login)])
-def make_mcqs(note_id: int):
+def make_mcqs(note_id: int, owner: str | None = Depends(content_owner)):
     """Add new MCQs to a note (old ones are kept, duplicates skipped)."""
-    note, mcqs = generate_more(note_id, generate_mcqs, lambda n: [q["question"] for q in n["mcqs"]])
+    note, mcqs = generate_more(note_id, owner, generate_mcqs, lambda n: [q["question"] for q in n["mcqs"]])
     total = db.add_mcqs(note_id, mcqs)
     return {"added": len(mcqs), "mcq_count": total}
 
 
 @app.get("/notes/{note_id}/cards")
-def list_note_cards(note_id: int, uid: str = Depends(current_user)):
+def list_note_cards(note_id: int, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """All flashcards of one note with this user's schedule (for the PDF page's Flashcards tab)."""
-    if db.get_note(note_id) is None:
+    if db.get_note(note_id, owner) is None:
         raise HTTPException(404, "Note not found.")
-    return db.note_cards(note_id, uid)
+    return db.note_cards(note_id, uid, owner)
 
 
 class Attempt(BaseModel):
@@ -627,8 +635,8 @@ class Attempt(BaseModel):
 
 
 @app.post("/attempts")
-def record_attempt(attempt: Attempt, uid: str = Depends(current_user)):
-    note = db.get_note(attempt.note_id)
+def record_attempt(attempt: Attempt, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
+    note = db.get_note(attempt.note_id, owner)
     if note is None:
         raise HTTPException(404, "Note not found.")
     if not 0 <= attempt.question_index < len(note["mcqs"]):
@@ -656,8 +664,8 @@ def get_progress(subject: str | None = None, uid: str = Depends(current_user)):
 # ---------- Flashcards ----------
 
 @app.get("/cards/due")
-def get_due_cards(subject: str | None = None, uid: str = Depends(current_user)):
-    return db.due_cards(subject, user_id=uid)
+def get_due_cards(subject: str | None = None, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
+    return db.due_cards(subject, user_id=uid, owner=owner)
 
 
 class Review(BaseModel):
@@ -666,9 +674,9 @@ class Review(BaseModel):
 
 
 @app.post("/cards/{card_id}/review")
-def review_card(card_id: int, review: Review, uid: str = Depends(current_user)):
+def review_card(card_id: int, review: Review, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Schedule one card for this user only (SM-2)."""
-    card = db.get_card(card_id, uid)
+    card = db.get_card(card_id, uid, owner)
     if card is None:
         raise HTTPException(404, "Card not found.")
     result = srs.sm2(review.quality, card["ease"], card["interval_days"], card["repetitions"])
@@ -676,7 +684,13 @@ def review_card(card_id: int, review: Review, uid: str = Depends(current_user)):
         card_id, result["ease"], result["interval_days"], result["repetitions"],
         result["due_date"].isoformat(), user_id=uid,
     )
-    return db.get_card(card_id, uid)
+    return db.get_card(card_id, uid, owner)
+
+
+@app.post("/demo/copy", dependencies=[Depends(require_login)])
+def copy_demo(owner: str | None = Depends(content_owner)):
+    """"Load demo subjects": copy the demo content into the signed-in user's own account."""
+    return {"copied": db.copy_demo(owner)}
 
 
 # ---------- Frontend ----------
