@@ -52,6 +52,11 @@ API docs are at http://127.0.0.1:8000/docs.
   **Generate more flashcards** (new items are added, repeats skipped) and **Delete PDF**.
 - A breadcrumb at the top (Home › Subject › PDF) takes you back up.
 
+Uploading a PDF saves its notes first, so the page opens quickly; MCQs and flashcards are then made as two
+steps side by side ("Notes ✓ · MCQs … · Flashcards …"), each saved on its own, with **Retry** if one fails.
+That first batch doesn't count as "Generate more". While anything AI runs, a loader shows the pixel mark,
+a timer and, after 45 s, a note that Gemini is busy.
+
 Uploading the same PDF twice into one subject asks first. After every quiz and every
 Daily Revision session you get a report: score, the questions/cards you got wrong with the
 right answers, topics to revise, and **Practice mistakes again** (practice rounds aren't saved).
@@ -198,6 +203,8 @@ to disk: uploaded PDFs are read in memory and only their text is stored.
 5. **Deploy** (Deployments > Redeploy after adding the variables). The app does not create tables on Postgres
    (keeps cold starts fast): `migrate_to_postgres.py` creates them, or run `python db.py` once with
    `DATABASE_URL` set (also after adding a table). Without `DATABASE_URL` the app refuses to start on Vercel (its disk is read-only).
+   **After an update that adds columns** (e.g. `seconds`/`attempt` on `ai_usage`, `gemini_file` on `notes`),
+   run `python db.py` against Postgres again before deploying; every statement is safe to repeat.
    **Upgrading an existing database to accounts:** run `python db.py` with `DATABASE_URL` set *before*
    deploying the new code. It adds the `users` and `quota` tables and the owner columns; existing
    subjects and notes become the demo content. The app refuses to start without `SESSION_SECRET` on Postgres.

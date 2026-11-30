@@ -602,3 +602,9 @@ eg` doesn't turn into a newline.
 - With Postgres, `/generate` keeps the PDF in memory: Gemini gets the bytes, the database gets the text. Nothing goes to `uploads/`.
 - On Vercel (`VERCEL` env var) `app.py` refuses to start without `DATABASE_URL` instead of creating a SQLite file on the read-only disk.
 - Vercel's FastAPI preset serves `app` from `app.py` at the root; no rewrites. `GET /health` shows which database is in use.
+
+## 56. Speed: timeouts, steps and the loader
+- Each feature in `TASKS` has a timeout (generate 90 s, MCQs/flashcards/practice 60 s, explain/why 30 s), sent as `HttpOptions`. A timeout counts like a 503: one retry, then the next model. No new try starts if it could pass 240 s (Vercel stops at 300 s).
+- `/generate` saves notes only; the page then calls `/notes/{id}/mcqs` and `/notes/{id}/flashcards` in parallel. A note's first batch skips the "Generate more" limit.
+- For a PDF sent as a file, the Gemini file URI is kept on the note (`gemini_file`, ~48 h) and attached to those steps; if it's gone (`FileError`) they use the text, a fresh upload or the notes.
+- Every answered call logs feature, model, try, seconds and tokens (incl. thinking); Usage shows average seconds. `startLoader()` in app.js draws the loader; the steps' state lives in `fills`, outside the page.
