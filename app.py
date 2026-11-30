@@ -15,7 +15,7 @@ from pathlib import Path
 
 from authlib.integrations.starlette_client import OAuth, OAuthError
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
@@ -817,6 +817,12 @@ ASSET_VERSION = hashlib.sha256(b"".join((STATIC_DIR / a).read_bytes() for a in A
 INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
 for _asset in ASSETS:
     INDEX_HTML = INDEX_HTML.replace(f'"/{_asset}"', f'"/{_asset}?v={ASSET_VERSION}"')
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """Browsers ask for /favicon.ico on their own; answer with the PNG instead of a 404."""
+    return FileResponse(STATIC_DIR / "favicon.png", media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/", include_in_schema=False)

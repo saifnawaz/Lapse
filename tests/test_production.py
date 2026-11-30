@@ -75,3 +75,11 @@ def test_static_files_are_versioned_and_cached(client):
     assert r.status_code == 200
     assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
     assert client.get("/style.css").headers["cache-control"] == "no-cache"
+
+
+def test_favicon(client):
+    assert 'rel="icon" type="image/png" href="/favicon.png"' in client.get("/").text
+    for path in ("/favicon.ico", "/favicon.png"):
+        r = client.get(path)
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+        assert r.content.startswith(b"\x89PNG")
