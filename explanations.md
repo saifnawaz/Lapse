@@ -589,6 +589,12 @@ and the smaller text for generate more. Cached repeats of generate, explain and 
 - Over a limit, `QuotaExceeded` becomes a 429 with what's left and when it resets (midnight UTC).
 - Demo editing: `content_owner` returns None (the demo) when the admin sends `X-Demo: 1`; others get 403. The frontend sends it on `#/demo/...` pages.
 - `db.move_subject` changes `user_id` on the subject, its notes and explanations; attempts and cards point at note ids, so progress stays.
+
+## 55. Math (LaTeX + KaTeX)
+- `study_ai.MATH` is added to every prompt: LaTeX in `$...$` / `$$...$$`, with examples, and "double every backslash" for JSON.
+- `fix_latex_escapes` runs before `json.loads`: inside a `$...$` span, a lone backslash before a letter is doubled, so a forgotten escape like `
+eg` doesn't turn into a newline.
+- `rich()` in app.js splits out backtick code first, then `math()` renders each span with `katex.render`; a parse error shows the raw text in mono.
 - Stats (`progress`, `last_score`, subject attempts) only count answers on notes of the owner being viewed, so unloaded demo notes don't show up.
 - Landing: `/me` reports `demo_mode` (httpOnly `lapse_mode` cookie, set by `GET /demo`, cleared on sign-out). The router shows the landing on Home for guests without it.
 

@@ -45,6 +45,9 @@ API docs are at http://127.0.0.1:8000/docs.
 - **Flashcards tab**: answers hidden until you click a card (or **Show all answers**), a label per card
   (New, Review today, Tomorrow, In X days) and **Study these cards** for this PDF's due cards.
   Text between backticks in notes, MCQs, cards and explanations shows as `inline code`.
+- **Math**: Gemini writes formulas in LaTeX (`$...$` inline, `$$...$$` block), also for formulas that are
+  images in the PDF. They are rendered with KaTeX, self-hosted in `static/vendor/katex` (no CDN). A formula
+  that doesn't parse shows as raw text in mono; math inside backticks is never rendered. Old notes stay plain text.
 - **PDF page** with tabs **Notes | Quiz | Flashcards**, plus **Generate more MCQs**,
   **Generate more flashcards** (new items are added, repeats skipped) and **Delete PDF**.
 - A breadcrumb at the top (Home › Subject › PDF) takes you back up.
