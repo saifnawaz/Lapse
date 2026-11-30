@@ -8,7 +8,7 @@ Content: subjects, notes (with MCQs), cards, explanations, why_wrong. Subjects, 
 an owner (user_id = a signed-in user's id as text); owner NULL = the read-only demo content guests see.
 Content functions take owner=None (demo) and match it with COALESCE(user_id, '') = owner or "".
 Cards and why_wrong belong to their note. ai_cache is keyed by its input, so it is shared safely.
-Per-user progress (user_id = a user's id, a guest's cookie id, or OWNER): attempts, card_state, ai_quota.
+Per-user progress (user_id = a user's id, a guest's cookie id, or OWNER): attempts, card_state, quota.
 """
 import atexit
 import json
@@ -135,8 +135,10 @@ SQLITE_SCHEMA = [
     """CREATE TABLE IF NOT EXISTS card_state (
         user_id TEXT, card_id INTEGER, ease REAL, interval_days INTEGER, repetitions INTEGER,
         due_date TEXT, last_reviewed TEXT, PRIMARY KEY (user_id, card_id))""",
-    """CREATE TABLE IF NOT EXISTS ai_quota (
-        user_id TEXT, day TEXT, calls INTEGER, PRIMARY KEY (user_id, day))""",
+    # Daily limit counters. kind: upload, more (generate more), ai (new AI answers), demo (a guest's).
+    # (Older databases also have an unused ai_quota table from before the kinds.)
+    """CREATE TABLE IF NOT EXISTS quota (
+        user_id TEXT, day TEXT, kind TEXT, n INTEGER, PRIMARY KEY (user_id, day, kind))""",
     """CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT, google_sub TEXT UNIQUE NOT NULL, email TEXT, name TEXT,
         created_at TEXT)""",
@@ -170,8 +172,10 @@ POSTGRES_SCHEMA = [
         thinking_tokens INTEGER, total_tokens INTEGER, created_at TEXT)""",
     """CREATE TABLE IF NOT EXISTS ai_cache (
         key TEXT PRIMARY KEY, feature TEXT, data TEXT, created_at TEXT)""",
-    """CREATE TABLE IF NOT EXISTS ai_quota (
-        user_id TEXT, day TEXT, calls INTEGER, PRIMARY KEY (user_id, day))""",
+    # Daily limit counters. kind: upload, more (generate more), ai (new AI answers), demo (a guest's).
+    # (Older databases also have an unused ai_quota table from before the kinds.)
+    """CREATE TABLE IF NOT EXISTS quota (
+        user_id TEXT, day TEXT, kind TEXT, n INTEGER, PRIMARY KEY (user_id, day, kind))""",
     """CREATE TABLE IF NOT EXISTS users (
         id BIGSERIAL PRIMARY KEY, google_sub TEXT UNIQUE NOT NULL, email TEXT, name TEXT, created_at TEXT)""",
     # Owners (added after launch; all statements are safe to run again). Names are unique per owner.
@@ -790,9 +794,9 @@ def utc_day():
     return datetime.now(timezone.utc).date().isoformat()
 
 
-def ai_calls_today(user_id=None):
-    """Uncached AI calls today (UTC): by one user, or by everyone when user_id is None."""
-    sql, params = "SELECT COALESCE(SUM(calls), 0) AS n FROM ai_quota WHERE day = ?", [utc_day()]
+def used_today(kind, user_id=None):
+    """How many times this kind of action was counted today (UTC): by one user, or by everyone (user_id None)."""
+    sql, params = "SELECT COALESCE(SUM(n), 0) AS n FROM quota WHERE day = ? AND kind = ?", [utc_day(), kind]
     if user_id is not None:
         sql += " AND user_id = ?"
         params.append(user_id)
@@ -800,12 +804,12 @@ def ai_calls_today(user_id=None):
         return int(conn.execute(sql, params).fetchone()["n"])
 
 
-def count_ai_call(user_id):
+def count_use(user_id, kind):
     with connect() as conn:
         conn.execute(
-            """INSERT INTO ai_quota (user_id, day, calls) VALUES (?, ?, 1)
-               ON CONFLICT (user_id, day) DO UPDATE SET calls = ai_quota.calls + 1""",
-            (user_id, utc_day()),
+            """INSERT INTO quota (user_id, day, kind, n) VALUES (?, ?, ?, 1)
+               ON CONFLICT (user_id, day, kind) DO UPDATE SET n = quota.n + 1""",
+            (user_id, utc_day(), kind),
         )
 
 

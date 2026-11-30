@@ -4,11 +4,13 @@ Run with:  uvicorn app:app --reload
 """
 import contextvars
 import hashlib
+import math
 import logging
 import os
 import secrets
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
 from authlib.integrations.starlette_client import OAuth, OAuthError
@@ -28,16 +30,22 @@ from study_ai import (
     generate_practice, make_client, read_pdf, shuffle_options, text_for_first_generate, why_wrong,
 )
 
-MAX_UPLOAD_MB = 4  # Vercel accepts request bodies up to 4.5 MB
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4"))  # Vercel accepts request bodies up to 4.5 MB
 UPLOAD_DIR = Path("uploads")  # saved PDFs (local only), named by their SHA-256 hash
 MORE_TEXT_CHARS = 9000  # "Generate more" sends at most this much PDF text (about 3k tokens)
 GENERIC_ERROR = "Something went wrong while talking to the AI. Please try again."
 
-# Daily limits on NEW AI answers (saved/cached answers are free and unlimited). The admin has none.
-GUEST_DAILY_AI_CALLS = 10
-TOTAL_DAILY_AI_CALLS = 200
-GUEST_LIMIT_MESSAGE = ("You've used today's 10 new AI answers in this demo. "
-                       "Saved explanations and answers still work. Try again tomorrow.")
+# Daily limits per user (reset at midnight UTC). The admin has none. "ai" counts only NEW AI answers
+# (explain, why wrong, practice): saved/cached answers are free and unlimited.
+DAILY_LIMITS = {
+    "upload": int(os.getenv("DAILY_UPLOADS", "5")),
+    "more": int(os.getenv("DAILY_GENERATE_MORE", "10")),  # generate more MCQs / flashcards
+    "ai": int(os.getenv("DAILY_AI_ANSWERS", "20")),
+    "demo": 10,  # a guest's new AI answers
+}
+LIMIT_NAMES = {"upload": "uploads", "more": "\"Generate more\" runs", "ai": "new AI answers",
+               "demo": "new AI answers in this demo"}
+TOTAL_DAILY_DEMO_CALLS = 200  # all guests together
 DEMO_LIMIT_MESSAGE = ("The demo has used all of today's new AI answers. "
                       "Saved explanations and answers still work. Try again tomorrow.")
 log = logging.getLogger(__name__)
@@ -59,15 +67,41 @@ def spend_ai_call(feature):
     One user action counts once, however many retries or uploads it needs.
     """
     caller = ai_caller.get()
-    if caller is None or caller["counted"] or caller["request"] is None or is_admin(caller["request"]):
+    if caller is None or caller["counted"] or caller["request"] is None:
         return
-    user = current_user(caller["request"])
-    if db.ai_calls_today() >= TOTAL_DAILY_AI_CALLS:
+    request = caller["request"]
+    kind = "ai" if signed_in_user(request) else "demo"
+    if kind == "demo" and db.used_today("demo") >= TOTAL_DAILY_DEMO_CALLS:
         raise QuotaExceeded(DEMO_LIMIT_MESSAGE)
-    if db.ai_calls_today(user) >= GUEST_DAILY_AI_CALLS:
-        raise QuotaExceeded(GUEST_LIMIT_MESSAGE)
-    db.count_ai_call(user)
+    check_quota(request, kind)
+    count_use(request, kind)
     caller["counted"] = True
+
+
+def next_reset():
+    return datetime.combine(datetime.now(timezone.utc).date() + timedelta(days=1), time(), timezone.utc)
+
+
+def quota(request, kind):
+    """{used, limit, left} today for this user, or None for the admin (no limits)."""
+    if is_admin(request):
+        return None
+    used, limit = db.used_today(kind, current_user(request)), DAILY_LIMITS[kind]
+    return {"used": used, "limit": limit, "left": max(limit - used, 0)}
+
+
+def check_quota(request, kind):
+    """Raise QuotaExceeded (a 429 saying what's left and when it resets) if none is left today."""
+    q = quota(request, kind)
+    if q and q["left"] == 0:
+        minutes = math.ceil((next_reset() - datetime.now(timezone.utc)).total_seconds() / 60)
+        raise QuotaExceeded(f"You've used all {q['limit']} {LIMIT_NAMES[kind]} for today (0 left). "
+                            f"The limit resets at midnight UTC, in {minutes // 60} h {minutes % 60} min.")
+
+
+def count_use(request, kind):
+    if not is_admin(request):
+        db.count_use(current_user(request), kind)
 
 
 study_ai.before_call = spend_ai_call
@@ -83,6 +117,11 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Lapse", lifespan=lifespan)  # Vercel's FastAPI preset serves this "app"
+
+
+@app.exception_handler(QuotaExceeded)
+def quota_exceeded(request: Request, e: QuotaExceeded):
+    return JSONResponse(status_code=429, content={"detail": str(e)})
 
 # On Vercel (which sets VERCEL=1) the disk is read-only, so Postgres is required.
 if os.getenv("VERCEL") and not db.is_postgres():
@@ -238,7 +277,11 @@ def auth_logout(request: Request):
 def me(request: Request):
     """What the page should show: the signed-in user (None for a guest) and whether they're the admin."""
     user = signed_in_user(request)
-    return {"user": user and {"name": user["name"], "email": user["email"]}, "admin": is_admin(request)}
+    limits = None
+    if user and not is_admin(request):
+        limits = {kind: quota(request, kind) for kind in ("upload", "more", "ai")}
+    return {"user": user and {"name": user["name"], "email": user["email"]}, "admin": is_admin(request),
+            "limits": limits, "resets_at": next_reset().isoformat()}
 
 
 def saves_pdfs():
@@ -255,11 +298,13 @@ def remove_pdf_if_unused(pdf_path):
 
 @app.post("/generate", dependencies=[Depends(require_login)])
 def generate_notes(
+    request: Request,
     file: UploadFile = File(...),
     subject: str = Form(""),
     force: bool = Form(False),  # True = "yes, generate again" after a duplicate warning
     owner: str | None = Depends(content_owner),
 ):
+    check_quota(request, "upload")
     if not (file.filename or "").lower().endswith(".pdf"):
         raise HTTPException(400, "Please upload a PDF file.")
 
@@ -313,6 +358,7 @@ def generate_notes(
 
     data["mcqs"] = shuffle_options(data["mcqs"])
     note_id = db.save_note(data, owner)
+    count_use(request, "upload")
     return public_note(db.get_note(note_id, owner))
 
 
@@ -582,7 +628,7 @@ def call_ai(what, fn, *args, request=None, **kwargs):
         ai_caller.reset(token)
 
 
-def generate_more(note_id, owner, generator, existing_of):
+def generate_more(request, note_id, owner, generator, existing_of):
     """Shared code for "Generate more MCQs / flashcards".
 
     Sends the parts of the PDF's text that existing items cover least (the PDF itself only
@@ -591,19 +637,22 @@ def generate_more(note_id, owner, generator, existing_of):
     note = db.get_note(note_id, owner)
     if note is None:
         raise HTTPException(404, "Note not found.")
+    check_quota(request, "more")
     existing = existing_of(note)
     text = least_covered(source_text(note), existing, MORE_TEXT_CHARS)
-    return note, call_ai(
+    items = call_ai(
         "generate more", generator, note["subject"], note["topic"], note["notes"],
         existing=existing, pdf_path=note["pdf_path"], text=text,
     )
+    count_use(request, "more")
+    return note, items
 
 
 @app.post("/notes/{note_id}/flashcards", dependencies=[Depends(require_login)])
-def make_flashcards(note_id: int, owner: str | None = Depends(content_owner)):
+def make_flashcards(request: Request, note_id: int, owner: str | None = Depends(content_owner)):
     """Add new flashcards to a note (old ones are kept, duplicates skipped)."""
     note, cards = generate_more(
-        note_id, owner, generate_flashcards, lambda n: [c["front"] for c in db.note_cards(note_id, owner=owner)]
+        request, note_id, owner, generate_flashcards, lambda n: [c["front"] for c in db.note_cards(note_id, owner=owner)]
     )
     before = db.count_cards(note_id)
     db.save_cards(note_id, note["subject"], cards)
@@ -612,9 +661,9 @@ def make_flashcards(note_id: int, owner: str | None = Depends(content_owner)):
 
 
 @app.post("/notes/{note_id}/mcqs", dependencies=[Depends(require_login)])
-def make_mcqs(note_id: int, owner: str | None = Depends(content_owner)):
+def make_mcqs(request: Request, note_id: int, owner: str | None = Depends(content_owner)):
     """Add new MCQs to a note (old ones are kept, duplicates skipped)."""
-    note, mcqs = generate_more(note_id, owner, generate_mcqs, lambda n: [q["question"] for q in n["mcqs"]])
+    note, mcqs = generate_more(request, note_id, owner, generate_mcqs, lambda n: [q["question"] for q in n["mcqs"]])
     total = db.add_mcqs(note_id, mcqs)
     return {"added": len(mcqs), "mcq_count": total}
 

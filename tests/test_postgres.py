@@ -59,15 +59,15 @@ def test_postgres_round_trip(pg):
         db.save_why(nid, 0, 0, "second")
         assert db.get_why(nid, 0, 0) == "second"
 
-        db.count_ai_call(user)
-        db.count_ai_call(user)
-        assert db.ai_calls_today(user) == 2
+        db.count_use(user, "ai")
+        db.count_use(user, "ai")
+        assert db.used_today("ai", user) == 2
     finally:
         db.delete_note(nid)
         with db.connect() as conn:
             conn.execute("DELETE FROM subjects WHERE LOWER(name) = LOWER(?)", (subject,))
             conn.execute("DELETE FROM explanations WHERE LOWER(subject) = LOWER(?)", (subject,))
-            conn.execute("DELETE FROM ai_quota WHERE user_id = ?", (user,))
+            conn.execute("DELETE FROM quota WHERE user_id = ?", (user,))
 
 
 def test_postgres_app_starts(pg):

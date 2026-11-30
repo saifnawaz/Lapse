@@ -19,9 +19,10 @@ def demo():
 
 def test_callback_creates_user_and_signs_in():
     with TestClient(app_module.app) as c:
-        assert c.get("/me").json() == {"user": None, "admin": False}
+        assert c.get("/me").json()["user"] is None
         uid = google_login(c, sub="g-1", email="ann@example.com", name="Ann")
-        assert c.get("/me").json() == {"user": {"name": "Ann", "email": "ann@example.com"}, "admin": False}
+        me = c.get("/me").json()
+        assert me["user"] == {"name": "Ann", "email": "ann@example.com"} and me["admin"] is False
         cookie = c.cookies.get("lapse_session")
         assert cookie
         # Signing in again finds the same user (and updates the name).
