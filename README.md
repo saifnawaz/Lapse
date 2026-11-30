@@ -60,7 +60,8 @@ See `explanations.md` for how everything works.
 
 - **Guests** get a random id in an httpOnly cookie on their first visit. They see the read-only
   **demo content** (subjects with no owner) and keep their own quiz answers, flashcard schedule and
-  progress. A banner says "Demo mode. Sign in to save your own subjects."
+  progress. A banner says "Demo mode. Sign in to save your own subjects." Their **Practice weak topics**
+  questions are saved for them only (`extra_mcqs`); the demo notes never change.
 - **Signed-in users** (Sign in with Google, header) get their own subjects. A new account starts empty,
   with **Load demo subjects** to copy the demo into it. On the first sign-in the guest's progress moves
   to the account. Every query is filtered by owner: someone else's subject, PDF or card is "not found" (404).

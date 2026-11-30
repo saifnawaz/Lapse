@@ -580,7 +580,8 @@ and the smaller text for generate more. Cached repeats of generate, explain and 
 - Guests: an httpOnly `lapse_uid` cookie (random uuid) is their progress id. Signed in: Authlib does the Google code flow; a signed `lapse_session` cookie holds `users.id`.
 - Two ids per request: `current_user` (progress: user id or guest id) and `content_owner` (whose subjects/notes: user id, or None = demo).
 - `subjects`, `notes`, `explanations` have `user_id`; NULL = demo. `db.py` matches `COALESCE(user_id, '') = ?`, so another owner's row is simply not found (404). Cards follow their note.
-- First sign-in moves the guest's attempts and card_state to the user (the admin also gets the old `owner` progress). `copy_demo` copies demo subjects and re-points the user's progress to the copies.
+- First sign-in moves the guest's attempts, card_state and own practice MCQs to the user (the admin also gets the old `owner` progress). `copy_demo` copies demo subjects and re-points the user's progress to the copies.
+- A guest's practice MCQs go to `extra_mcqs` (guest id + demo note), shown after the note's own MCQs so `question_index` still works. `copy_demo` appends them to the user's copy; their "Why?" answers skip the shared cache.
 
 ## 53. Admin and daily limits
 - Admin = signed-in user whose verified Google email equals `ADMIN_EMAIL`; no limits.
