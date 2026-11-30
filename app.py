@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -615,5 +615,33 @@ def review_card(card_id: int, review: Review, uid: str = Depends(current_user)):
     return db.get_card(card_id, uid)
 
 
-# Serve the frontend (static/index.html at "/"). Must come after the API routes.
-app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")
+# ---------- Frontend ----------
+# index.html links style.css and app.js with "?v=<hash of their contents>", so browsers can cache
+# them for a year: any edit changes the hash and the URL. index.html itself is always revalidated.
+
+STATIC_DIR = Path(__file__).parent / "static"
+ASSETS = ("style.css", "app.js")
+ASSET_VERSION = hashlib.sha256(b"".join((STATIC_DIR / a).read_bytes() for a in ASSETS)).hexdigest()[:10]
+INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+for _asset in ASSETS:
+    INDEX_HTML = INDEX_HTML.replace(f'"/{_asset}"', f'"/{_asset}?v={ASSET_VERSION}"')
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def index():
+    return HTMLResponse(INDEX_HTML, headers={"Cache-Control": "no-cache"})
+
+
+class CachedStatic(StaticFiles):
+    """Versioned requests (?v=...) are cached for a year; anything else revalidates."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        versioned = b"v=" in scope.get("query_string", b"")
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if versioned else "no-cache"
+        return response
+
+
+# Must come after the API routes.
+app.mount("/", CachedStatic(directory=STATIC_DIR, html=True), name="static")

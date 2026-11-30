@@ -62,3 +62,14 @@ def test_startup_skips_schema_setup_on_postgres(monkeypatch):
     with TestClient(app_module.app):
         pass
     assert calls == []
+
+
+def test_static_files_are_versioned_and_cached(client):
+    page = client.get("/")
+    assert page.headers["cache-control"] == "no-cache"
+    v = app_module.ASSET_VERSION
+    assert f'/style.css?v={v}"' in page.text and f'/app.js?v={v}"' in page.text
+    r = client.get(f"/app.js?v={v}")
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert client.get("/style.css").headers["cache-control"] == "no-cache"
