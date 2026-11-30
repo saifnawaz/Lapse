@@ -110,6 +110,12 @@ function postJson(path, body) {
   });
 }
 
+// AI text with `inline code`: the part between backticks becomes <code class="ic">, without the backticks.
+// Returns a list for el(); a lone backtick stays as it is.
+function rich(text) {
+  return String(text ?? "").split(/`([^`\n]+)`/).map((part, i) => (i % 2 ? el("code", { class: "ic" }, part) : part));
+}
+
 function plural(n, word) {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
@@ -280,7 +286,8 @@ async function showHome() {
         el("h2", { class: "h2" }, "Demo subjects (public)"),
         el("span", { class: "muted num" }, plural(demoSubjects.length, "subject"))),
       el("p", { class: "muted" }, "What guests see. Changes here are public."),
-      el("div", { class: "grid-lined subject-grid spaced" }, demoSubjects.map((s) => subjectCard(s, "#/demo/s"))))
+      el("div", { class: "grid-lined subject-grid spaced" },
+        demoSubjects.map((s) => subjectCard(s, "#/demo/s")), newSubjectCard(true)))
       : null,
   );
 }
@@ -350,12 +357,14 @@ function subjectCard(s, root = S()) {
 }
 
 // "New subject" cell that turns into a small form.
-function newSubjectCard() {
+// "New subject" cell; with demo = true (admin's demo section) it creates a public demo subject.
+function newSubjectCard(demo = false) {
+  const name = demo ? "New demo subject" : "New subject";
   const input = el("input", { type: "text", placeholder: "Subject name", maxlength: 100, required: true });
   const error = el("p", { class: "error" });
-  const button = el("button", { type: "button", class: "subject-card add" }, icon("plus"), "New subject");
+  const button = el("button", { type: "button", class: "subject-card add" }, icon("plus"), name);
   const form = el("form", { class: "subject-card new-subject", hidden: true },
-    label("New subject"),
+    label(name),
     input,
     el("div", { class: "btn-row" },
       btn("primary", "Create", { type: "submit", small: true }),
@@ -371,8 +380,12 @@ function newSubjectCard() {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
-      const subject = await postJson("/subjects", { name: input.value.trim() });
-      location.hash = `${S()}/${subject.id}/pdfs`; // straight to uploading
+      const subject = await api("/subjects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(demo ? { "X-Demo": "1" } : {}) },
+        body: JSON.stringify({ name: input.value.trim() }),
+      });
+      location.hash = `${demo ? "#/demo/s" : S()}/${subject.id}/pdfs`; // straight to uploading
     } catch (err) {
       error.textContent = err.message;
     }
@@ -402,8 +415,10 @@ async function showSubject(id, tab, extra) {
     section("page-head",
       el("div", { class: "page-head-grid" },
         el("div", {}, label(DEMO ? "Demo subject (public)" : "Subject"), el("h1", { class: "h1" }, subject.name),
-          signedIn() ? el("div", { class: "head-actions" },
-            btn("secondary", "Rename", { small: true, onclick: () => renameSubject(subject) })) : null),
+          signedIn() ? el("div", { class: "head-actions btn-row" },
+            btn("secondary", "Rename", { small: true, onclick: () => renameSubject(subject) }),
+            ME.admin ? btn("secondary", DEMO ? "Move to my subjects" : "Make public demo",
+              { small: true, onclick: () => moveSubject(subject) }) : null) : null),
         el("div", { class: "grid-lined stats-3" },
           stat(accuracyText(subject.accuracy), "Score"),
           stat(subject.due_today, "Due"),
@@ -434,6 +449,20 @@ async function renameSubject(subject) {
     });
     if (location.hash === `${S()}/${renamed.id}`) route();
     else location.hash = `${S()}/${renamed.id}`;
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+// Admin: own subject -> public demo, or demo subject -> own subjects (same id, so only the area changes).
+async function moveSubject(subject) {
+  const question = DEMO
+    ? `Move "${subject.name}" to your subjects? Guests will no longer see it.`
+    : `Make "${subject.name}" a public demo subject? Every guest will see it, and it leaves your subjects.`;
+  if (!confirm(question)) return;
+  try {
+    await api(`/subjects/${subject.id}/move`, { method: "POST" });
+    location.hash = `${DEMO ? "#/s" : "#/demo/s"}/${subject.id}`;
   } catch (err) {
     alert(err.message);
   }
@@ -514,15 +543,15 @@ async function renderExplain(body, s, topic) {
       const e = await api(regenerate ? `${path}?regenerate=true` : path, { method: "POST" });
       status.textContent = "";
       content.replaceChildren(
-        el("div", { class: "explain-text" }, e.explanation.map((text) => el("p", {}, text))),
+        el("div", { class: "explain-text" }, e.explanation.map((text) => el("p", {}, rich(text)))),
         el("div", { class: "card worked" },
           label("Worked example"),
-          el("p", { class: "problem" }, e.example.problem),
-          el("p", { class: "solution" }, e.example.solution)),
+          el("p", { class: "problem" }, rich(e.example.problem)),
+          el("p", { class: "solution" }, rich(e.example.solution))),
         el("div", { class: "key-points" },
           label("Remember"),
           el("ol", { class: "list-lined" }, e.key_points.map((text, i) =>
-            el("li", {}, el("span", { class: "num" }, String(i + 1).padStart(2, "0")), el("span", {}, text))))),
+            el("li", {}, el("span", { class: "num" }, String(i + 1).padStart(2, "0")), el("span", {}, rich(text)))))),
         el("p", { class: "muted saved" }, `Saved ${new Date(e.created_at).toLocaleString()}`));
     } catch (err) {
       status.className = "status error";
@@ -686,7 +715,7 @@ function runQuiz(container, questions, opts) {
     const options = q.options.map((text, j) =>
       el("button", { type: "button", class: "option", onclick: () => choose(j) },
         el("span", { class: "option-key num" }, LETTERS[j]),
-        el("span", { class: "option-text" }, text)));
+        el("span", { class: "option-text" }, rich(text))));
 
     function choose(j) {
       if (answered) return;
@@ -701,7 +730,7 @@ function runQuiz(container, questions, opts) {
       }
       explanation.className = `explanation ${correct ? "ok" : "no"}`;
       explanation.replaceChildren(label(correct ? "Correct" : "Not quite"),
-        q.explanation ? el("p", {}, q.explanation) : null);
+        q.explanation ? el("p", {}, rich(q.explanation)) : null);
       footer.hidden = false;
       results.push({ q, chosen: j, correct });
       if (!opts.practice) saveAttempt(q, j);
@@ -721,7 +750,7 @@ function runQuiz(container, questions, opts) {
     container.replaceChildren(el("div", { class: "session" },
       sessionHead(q.practice ? `${title} · new question` : title,
         index, questions.length, `${pad2(index + 1)} / ${pad2(questions.length)}`),
-      el("p", { class: "question-text" }, q.question),
+      el("p", { class: "question-text" }, rich(q.question)),
       el("div", { class: "options" }, options),
       footer));
   }
@@ -746,10 +775,10 @@ function finishQuiz(container, results, opts) {
     badLabel: "Wrong",
     mistakesTitle: "Wrong answers",
     mistakes: wrong.map((r) => el("li", {},
-      el("p", { class: "m-question" }, r.q.question),
-      el("p", { class: "m-answer" }, el("span", { class: "mark ok" }, icon("check")), r.q.options[r.q.answer]),
-      el("p", { class: "m-yours" }, el("span", { class: "mark no" }, icon("x")), r.q.options[r.chosen]),
-      r.q.explanation ? el("p", { class: "m-note" }, r.q.explanation) : null,
+      el("p", { class: "m-question" }, rich(r.q.question)),
+      el("p", { class: "m-answer" }, el("span", { class: "mark ok" }, icon("check")), rich(r.q.options[r.q.answer])),
+      el("p", { class: "m-yours" }, el("span", { class: "mark no" }, icon("x")), rich(r.q.options[r.chosen])),
+      r.q.explanation ? el("p", { class: "m-note" }, rich(r.q.explanation)) : null,
       whyButton(r.q, r.chosen))),
     topics: wrong.map((r) => r.q.subtopic),
     onPractice: () => runQuiz(container, wrong.map((r) => r.q), { ...opts, practice: true, title: "Practice mistakes" }),
@@ -768,7 +797,7 @@ function whyButton(q, chosen) {
     text.textContent = "Working it out...";
     try {
       const r = await postJson("/why", { note_id: q.note_id, question_index: q.question_index, chosen });
-      text.textContent = r.why;
+      text.replaceChildren(...rich(r.why));
       button.hidden = true;
     } catch (err) {
       text.className = "m-why error";
@@ -874,8 +903,8 @@ function runRevision(container, cards, opts) {
     head.replaceChildren(sessionHead(opts.practice ? "Practice mistakes" : "Daily Revision",
       firstAnswer.size, cards.length, `${queue.length} left`));
     flipped = false;
-    front.textContent = queue[0].card.front;
-    back.textContent = queue[0].card.back;
+    front.replaceChildren(...rich(queue[0].card.front));
+    back.replaceChildren(...rich(queue[0].card.back));
     backBox.hidden = true;
     hint.hidden = false;
     cardBox.classList.remove("flipped");
@@ -940,8 +969,8 @@ function finishRevision(container, results, opts) {
     badLabel: "forgotten",
     mistakesTitle: "Forgotten cards",
     mistakes: forgotten.map((r) => el("li", {},
-      el("p", { class: "m-question" }, r.card.front),
-      el("p", { class: "m-answer" }, r.card.back))),
+      el("p", { class: "m-question" }, rich(r.card.front)),
+      el("p", { class: "m-answer" }, rich(r.card.back)))),
     topics: forgotten.map((r) => r.card.subtopic),
     onPractice: () => runRevision(container, forgotten.map((r) => r.card), { ...opts, practice: true }),
     backHref: opts.backHref,
@@ -1051,7 +1080,7 @@ async function showPdf(sid, nid, tab) {
     }));
     runQuiz(body, questions, { title: note.topic, backHref: `${S()}/${sid}` });
   } else if (tab === "flashcards") {
-    await renderNoteCards(body, nid);
+    await renderNoteCards(body, nid, `${S()}/${sid}/pdf/${nid}/flashcards`);
   } else {
     renderNotes(body, note, `${S()}/${sid}/pdf/${nid}`);
   }
@@ -1062,7 +1091,7 @@ function renderNotes(body, note, base) {
     el("div", {},
       label("Notes"),
       el("ol", { class: "notes list-lined" }, note.notes.map((text, i) =>
-        el("li", {}, el("span", { class: "num" }, pad2(i + 1)), el("span", {}, text))))),
+        el("li", {}, el("span", { class: "num" }, pad2(i + 1)), el("span", {}, rich(text)))))),
     el("aside", { class: "card" },
       label("Study this PDF"),
       el("p", { class: "muted next-line" }, `${plural(note.mcqs.length, "question")} and ${plural(note.card_count, "flashcard")} from this lecture.`),
@@ -1071,23 +1100,52 @@ function renderNotes(body, note, base) {
         btn("secondary", "Browse flashcards", { href: `${base}/flashcards` })))));
 }
 
-async function renderNoteCards(body, nid) {
+// Local "YYYY-MM-DD" (toISOString would give the UTC date, which can be a day off).
+function localDay(date = new Date()) {
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+}
+
+// "New", "Review today", "Tomorrow" or "In 5 days" for one card's schedule.
+function cardWhen(c) {
+  if (!c.last_reviewed) return "New";
+  const today = localDay();
+  if (c.due_date <= today) return "Review today";
+  const daysAway = Math.round((new Date(`${c.due_date}T00:00`) - new Date(`${today}T00:00`)) / 86400000);
+  return daysAway === 1 ? "Tomorrow" : `In ${daysAway} days`;
+}
+
+// Flashcards tab: answers hidden until a card is clicked (or "Show all answers");
+// "Study these cards" runs Daily Revision on this PDF's due cards only.
+async function renderNoteCards(body, nid, backHref) {
   const cards = await api(`/notes/${nid}/cards`);
   if (!cards.length) {
     body.append(el("p", { class: "muted" },
       signedIn() ? "No flashcards yet. Click \"More flashcards\" above." : "No flashcards for this PDF yet."));
     return;
   }
-  // Local "YYYY-MM-DD" (toISOString would give the UTC date, which can be a day off).
-  const now = new Date();
-  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-    .map((n) => String(n).padStart(2, "0")).join("-");
-  body.append(el("div", { class: "grid-lined card-list" }, cards.map((c) => el("div", { class: "card-item" },
-    el("b", {}, c.front),
-    el("p", {}, c.back),
-    el("small", { class: "num" }, c.due_date <= today
-      ? "Due now"
-      : `Next: ${new Date(`${c.due_date}T00:00`).toLocaleDateString()}`)))));
+  const due = cards.filter((c) => c.due_date <= localDay());
+  const list = el("div", { class: "grid-lined card-list" }, cards.map((c) => {
+    const item = el("button", { type: "button", class: "card-item", "aria-expanded": "false" },
+      el("b", {}, rich(c.front)),
+      el("p", { class: "card-back" }, rich(c.back)),
+      el("small", { class: "num" }, cardWhen(c)));
+    item.addEventListener("click", () => {
+      const open = item.classList.toggle("open");
+      item.setAttribute("aria-expanded", String(open));
+    });
+    return item;
+  }));
+  const toggle = btn("secondary", "Show all answers", { small: true, "aria-pressed": "false", onclick: () => {
+    const all = list.classList.toggle("show-all");
+    toggle.setAttribute("aria-pressed", String(all));
+    toggle.textContent = all ? "Hide answers" : "Show all answers";
+  } });
+  const study = btn("primary", due.length ? `Study these cards (${due.length} due)` : "Nothing due",
+    { small: true, disabled: !due.length, onclick: () => runRevision(body, due, { backHref }) });
+  body.append(
+    el("div", { class: "btn-row cards-bar" }, study, toggle,
+      el("span", { class: "muted cards-hint" }, "Click a card to see its answer")),
+    list);
 }
 
 // ---------- Usage: Gemini tokens per feature ----------
