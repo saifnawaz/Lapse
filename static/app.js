@@ -119,10 +119,44 @@ const LOADER_WORDS = ["Reading", "Skimming", "Highlighting", "Underlining", "Cra
 const SNAKE = [0, 1, 2, 5, 4, 3, 6, 7, 8]; // square index -> its place in the sequence
 let aiRunning = 0;
 
+// While AI runs, a mouse gets our pixel mark as its cursor, following the pointer exactly (no smoothing).
+// Touch screens skip it; with reduced motion the CSS shows a still image instead. body.ai-busy alone
+// gives cursor: progress, so if this code fails the page still shows a busy cursor.
+const pointer = { x: -100, y: -100 }; // off screen until the mouse moves
+addEventListener("mousemove", (e) => { pointer.x = e.clientX; pointer.y = e.clientY; }, { passive: true });
+document.addEventListener("mouseleave", () => { pointer.x = pointer.y = -100; });
+let pixelCursor = null;
+let cursorFrame = 0;
+
+function setBusy(on) {
+  document.body.classList.toggle("ai-busy", on);
+  try {
+    const animated = on && matchMedia("(hover: hover) and (pointer: fine)").matches
+      && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (animated && !pixelCursor) {
+      pixelCursor = el("div", { class: "loader-logo pixel-cursor", "aria-hidden": "true" },
+        SNAKE.map((k) => el("i", { style: `--k: ${k}` })));
+      document.body.append(pixelCursor);
+      const follow = () => {
+        pixelCursor.style.transform = `translate(${pointer.x - 9}px, ${pointer.y - 9}px)`; // centred on the pointer
+        cursorFrame = requestAnimationFrame(follow);
+      };
+      follow();
+      document.documentElement.classList.add("ai-cursor"); // only now hide the real cursor
+    } else if (!animated && pixelCursor) {
+      cancelAnimationFrame(cursorFrame);
+      pixelCursor.remove();
+      pixelCursor = null;
+      document.documentElement.classList.remove("ai-cursor");
+    }
+  } catch {
+    document.documentElement.classList.remove("ai-cursor"); // back to cursor: progress
+  }
+}
+
 // Returns { node, done() }. Put node where it should show; call done() when the request ends.
 function startLoader({ small = false } = {}) {
-  aiRunning++;
-  document.body.classList.add("ai-busy");
+  if (aiRunning++ === 0) setBusy(true);
   const started = Date.now();
   const word = el("span", { class: "loader-word" }, LOADER_WORDS[0]);
   const time = el("span", { class: "loader-time num" }, "0:00");
@@ -146,7 +180,7 @@ function startLoader({ small = false } = {}) {
       ended = true;
       clearInterval(tick);
       node.remove();
-      if (--aiRunning === 0) document.body.classList.remove("ai-busy");
+      if (--aiRunning === 0) setBusy(false);
     },
   };
 }

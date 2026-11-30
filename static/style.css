@@ -604,7 +604,14 @@ body.landing-page main { display: flex; flex-direction: column; justify-content:
 .math-raw { color: var(--grey-3); } /* a formula KaTeX couldn't parse: raw text in mono (.ic) */
 
 /* ================= AI loader ================= */
-body.ai-busy { cursor: progress; }
+body.ai-busy, body.ai-busy * { cursor: progress; } /* fallback if the pixel cursor can't run */
+html.ai-cursor, html.ai-cursor * { cursor: none !important; } /* the pixel cursor below replaces it */
+.loader-logo.pixel-cursor { position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none;
+  grid-template-columns: repeat(3, 5px); grid-auto-rows: 5px; gap: 1.5px; }
+.loader-logo.pixel-cursor i { box-shadow: 0 0 0 1px var(--paper); } /* visible on black buttons too */
+@media (prefers-reduced-motion: reduce) {
+  body.ai-busy, body.ai-busy * { cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'><g fill='%230a0a0a' stroke='%23fff' stroke-width='1'><rect x='0.5' y='0.5' width='5' height='5'/><rect x='6.5' y='0.5' width='5' height='5'/><rect x='12.5' y='0.5' width='5' height='5'/><rect x='0.5' y='6.5' width='5' height='5'/><rect x='12.5' y='6.5' width='5' height='5'/><rect x='0.5' y='12.5' width='5' height='5'/><rect x='6.5' y='12.5' width='5' height='5'/></g></svg>") 9 9, progress; }
+}
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .loader { display: grid; gap: var(--s2); margin-top: var(--s3); }
 .loader-row { display: flex; align-items: center; gap: var(--s3); }
