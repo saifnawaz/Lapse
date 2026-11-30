@@ -25,7 +25,24 @@
     </header>
 
     <!-- Every page is drawn here by app.js, based on the part of the URL after "#". -->
-    <main id="app"></main>
+    <main id="app">
+      <!-- Skeleton shown until app.js draws the page (first visit / cold start). -->
+      <div class="skeleton" aria-busy="true" aria-label="Loading">
+        <section class="section hero">
+          <div class="hero-text">
+            <span class="sk sk-label"></span>
+            <span class="sk sk-title"></span>
+            <span class="sk sk-title short"></span>
+            <span class="sk sk-line"></span>
+          </div>
+          <div class="today"><span class="sk sk-box"></span></div>
+        </section>
+        <section class="section">
+          <span class="sk sk-label"></span>
+          <div class="sk-grid"><span class="sk sk-card"></span><span class="sk sk-card"></span><span class="sk sk-card"></span></div>
+        </section>
+      </div>
+    </main>
 
     <footer class="footer">
       <a href="#/" class="brand" aria-label="Home">

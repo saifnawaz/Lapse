@@ -548,3 +548,16 @@ input[type="password"]:focus { outline: 2px solid var(--ink); outline-offset: -2
   .footer-right { justify-content: flex-start; }
   .footer-note { text-align: left; }
 }
+
+/* ---------- Loading skeleton (static in index.html, replaced by app.js) ---------- */
+.sk { display: block; background: var(--grey-1); animation: sk-pulse 1.2s ease-in-out infinite; }
+.sk-label { width: 8rem; height: 0.75rem; margin-bottom: var(--s5); }
+.sk-title { width: 80%; height: 3rem; margin-bottom: var(--s3); }
+.sk-title.short { width: 55%; }
+.sk-line { width: 70%; height: 1rem; margin-top: var(--s5); }
+.sk-box { height: 12rem; }
+.skeleton .today { border-color: var(--grey-1); }
+.sk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s4); }
+.sk-card { height: 9rem; }
+@keyframes sk-pulse { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
