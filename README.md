@@ -57,6 +57,12 @@ steps side by side ("Notes ✓ · MCQs … · Flashcards …"), each saved on it
 That first batch doesn't count as "Generate more". While anything AI runs, a loader shows the pixel mark,
 a timer and, after 45 s, a note that Gemini is busy.
 
+**Photos**: the upload box also takes up to 10 photos (JPG, PNG, WEBP, HEIC) of handwritten notes, a
+whiteboard or textbook pages; they become ONE note, in the order shown (reorder or remove them first).
+Photos are shrunk in the browser (long side 2000 px, JPEG 80 %) to stay under 4 MB; HEIC is converted to
+JPEG on the server (Pillow + pillow-heif). Images aren't stored: only the text and the Gemini file ids.
+On a phone the picker also offers the camera. A photo upload counts as one upload.
+
 Uploading the same PDF twice into one subject asks first. After every quiz and every
 Daily Revision session you get a report: score, the questions/cards you got wrong with the
 right answers, topics to revise, and **Practice mistakes again** (practice rounds aren't saved).

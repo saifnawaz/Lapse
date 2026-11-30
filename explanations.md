@@ -608,3 +608,9 @@ eg` doesn't turn into a newline.
 - `/generate` saves notes only; the page then calls `/notes/{id}/mcqs` and `/notes/{id}/flashcards` in parallel. A note's first batch skips the "Generate more" limit.
 - For a PDF sent as a file, the Gemini file URI is kept on the note (`gemini_file`, ~48 h) and attached to those steps; if it's gone (`FileError`) they use the text, a fresh upload or the notes.
 - Every answered call logs feature, model, try, seconds and tokens (incl. thinking); Usage shows average seconds. `startLoader()` in app.js draws the loader; the steps' state lives in `fills`, outside the page.
+
+## 57. Photo uploads
+- `POST /generate/photos` takes 1-10 images as one note. `read_photo` checks the type from the bytes (Pillow), turns HEIC into JPEG, and refuses anything else (400); over 4 MB in total is a 413.
+- `study_ai.generate_from_photos` uploads each photo to Gemini with `PHOTO_PROMPT` (read handwriting, ignore edges and doodles, `[unclear]` instead of guessing). Fewer than 2 readable bullets raises the "Couldn't read enough" error.
+- `gemini_file` holds the photos as JSON (`[{"uri", "mime_type"}]`); `file_parts` reads that or a PDF's single URI, so the MCQ/flashcard steps attach the same files. The note's filename is "From 4 photos".
+- The page shrinks photos with `createImageBitmap` + canvas before sending; a photo it can't draw (HEIC on desktop) goes as it is.
