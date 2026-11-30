@@ -6,6 +6,8 @@
 //   #/s/3/explain/Sets        AI explanation of the topic "Sets" in subject 3
 //   #/usage                   Gemini token usage per feature
 //   #/settings                account: email, today's usage, delete account
+//   #/privacy                 privacy page (/privacy redirects here)
+// Home for a guest who hasn't signed in or picked "Try the demo" (/demo) is the landing page.
 //   #/demo/s/3...             admin only: the same subject pages, on the public demo content
 // AI text is always inserted as text (never as HTML), so it can't inject anything.
 
@@ -61,7 +63,7 @@ async function api(path, options = {}) {
 // gives an account of your own (session cookie, set by the server).
 
 const MAX_PDF_MB = 4;
-let ME = { user: null, admin: false, limits: null };
+let ME = { user: null, admin: false, limits: null, demo_mode: false };
 
 const signedIn = () => Boolean(ME.user);
 
@@ -69,7 +71,7 @@ async function loadMe() {
   try {
     ME = await api("/me");
   } catch {
-    ME = { user: null, admin: false, limits: null };
+    ME = { user: null, admin: false, limits: null, demo_mode: false };
   }
   document.getElementById("demo-banner").hidden = signedIn();
   renderAuthSlot();
@@ -126,6 +128,7 @@ const ICONS = {
   check: '<path d="M20 6 9 17l-5-5"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  google: '<path d="M20 12h-8"/><path d="M20 12a8 8 0 1 1-2.34-5.66"/>', // a plain line "G", not Google's logo
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/>',
@@ -228,6 +231,9 @@ async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   DEMO = parts[0] === "demo";
   if (DEMO) parts.shift();
+  const landing = !parts.length && !signedIn() && !ME.demo_mode;
+  document.body.classList.toggle("landing-page", landing); // no header or demo banner on the landing page
+  document.getElementById("demo-banner").hidden = signedIn() || (parts[0] === "privacy" && !ME.demo_mode);
   try {
     if (parts[0] === "s" && parts[2] === "pdf") {
       await showPdf(Number(parts[1]), Number(parts[3]), parts[4] || "notes");
@@ -235,6 +241,10 @@ async function route() {
       await showUsage();
     } else if (parts[0] === "settings") {
       await showSettings();
+    } else if (parts[0] === "privacy") {
+      showPrivacy();
+    } else if (landing) {
+      showLanding();
     } else if (parts[0] === "s") {
       await showSubject(Number(parts[1]), parts[2] || "overview", parts[3]);
     } else {
@@ -1234,6 +1244,68 @@ async function showSettings() {
       el("div", { class: "btn-row spaced" }, deleteButton),
       status),
   );
+}
+
+// ---------- Landing page (first visit) and privacy ----------
+
+function brandMark() {
+  return el("a", { href: "#/", class: "brand", "aria-label": "Lapse" },
+    el("span", { class: "logo", "aria-hidden": "true" },
+      [1, 1, 1, 1, 0, 1, 1, 1, 0].map((on) => el("i", { class: on ? null : "off" }))),
+    el("span", { class: "brand-name" }, "Lapse"));
+}
+
+function showLanding() {
+  setBreadcrumb([]);
+  const points = [
+    "Upload a lecture PDF and get notes, MCQs and flashcards from it.",
+    "Every answer is tracked, so your weak topics come up first.",
+    "Flashcards come back on a spaced repetition schedule, just before you would forget them.",
+  ];
+  app.replaceChildren(section("landing",
+    el("div", { class: "landing-text" },
+      brandMark(),
+      label("Lecture revision"),
+      el("div", { class: "hero-title" },
+        el("h1", { class: "display" },
+          el("span", { class: "line" }, "Read it once."),
+          el("span", { class: "line" }, "Fix what slips.")),
+        pixels()),
+      el("ol", { class: "landing-points" }, points.map((text, i) =>
+        el("li", {}, el("span", { class: "num" }, pad2(i + 1)), el("span", {}, text))))),
+    el("div", { class: "card landing-card" },
+      label("Start"),
+      el("div", { class: "btn-col" },
+        btn("primary", "Sign in with Google", { href: "/auth/login" }, "google"),
+        btn("secondary", "Try the demo", { href: "/demo" })),
+      el("p", { class: "muted landing-note" }, "No account needed. Progress stays in this browser."),
+      el("p", { class: "landing-legal" }, "We only use your name and email to sign you in. ",
+        el("a", { href: "#/privacy" }, "Privacy")))));
+}
+
+function showPrivacy() {
+  setBreadcrumb([{ label: "Privacy" }]);
+  const part = (title, ...lines) => [el("h2", { class: "h3" }, title), lines.map((t) => el("p", {}, t))];
+  app.replaceChildren(section("",
+    label("Privacy"),
+    el("h1", { class: "h1" }, "What Lapse keeps"),
+    el("div", { class: "prose" },
+      part("What we store",
+        "Your name and email from your Google account, to sign you in.",
+        "The text of the PDFs you upload, and the notes, MCQs and flashcards made from it.",
+        "Your quiz answers and flashcard schedule, to show your progress and weak topics."),
+      part("What we don't",
+        "No passwords: Google handles signing in.",
+        "We don't share or sell your data."),
+      part("AI",
+        "To write notes, questions and explanations, your PDF's text is sent to Google Gemini."),
+      part("Demo without an account",
+        "Your progress is saved under a random id in a cookie in this browser. Nothing else identifies you."),
+      part("Deleting your data",
+        "Settings > Delete my account and data removes your account, subjects, PDFs, notes, flashcards and progress."),
+      el("h2", { class: "h3" }, "Contact"),
+      el("p", {}, el("a", { href: "mailto:saifnawaz.dev@gmail.com" }, "saifnawaz.dev@gmail.com"))),
+    el("div", { class: "btn-row spaced" }, btn("secondary", "Back", { href: "#/" }, "back"))));
 }
 
 // ---------- Start ----------
