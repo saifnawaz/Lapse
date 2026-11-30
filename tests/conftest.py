@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import pytest
 
 import db
@@ -11,5 +13,27 @@ def temp_db(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(db, "DATABASE_URL", None)
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
-    monkeypatch.delenv("ADMIN_PASSCODE", raising=False)
+    monkeypatch.delenv("ADMIN_EMAIL", raising=False)
     db.init_db()
+
+
+def google_login(client, sub="g-ann", email="ann@example.com", name="Ann", verified=True):
+    """Sign this TestClient in through /auth/callback with a mocked Google answer. Returns the user id (str)."""
+    import app as app_module
+
+    async def fake_token(request):
+        return {"userinfo": {"sub": sub, "email": email, "name": name, "email_verified": verified}}
+
+    with patch.object(app_module.oauth.google, "authorize_access_token", fake_token):
+        r = client.get("/auth/callback", follow_redirects=False)
+    assert r.status_code == 303
+    user = client.get("/me").json()["user"]
+    if user is None:
+        return None
+    with db.connect() as conn:
+        return str(conn.execute("SELECT id FROM users WHERE google_sub = ?", (sub,)).fetchone()["id"])
+
+
+@pytest.fixture
+def login():
+    return google_login

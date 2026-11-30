@@ -14,8 +14,6 @@ def mcq(subtopic, answer=0):
 
 @pytest.fixture
 def demo(monkeypatch):
-    """Demo mode: a passcode exists, so requests without it are guests."""
-    monkeypatch.setenv("ADMIN_PASSCODE", "secret")
     return db.save_note({
         "subject": "Math", "topic": "Sets", "mcqs": [mcq("Sets"), mcq("Logic")],
         "flashcards": [{"front": "f", "back": "b"}],
@@ -68,15 +66,6 @@ def test_card_schedule_is_per_guest(demo):
 
         assert [c["id"] for c in b.get("/cards/due").json()] == [card["id"]]  # still new for b
         assert b.get("/today").json()["due"] == 1
-
-
-def test_admin_passcode_uses_owner_progress(demo):
-    with guest() as c:
-        c.post("/attempts", json={"note_id": demo, "question_index": 0, "chosen": 0},
-               headers={"X-Admin-Passcode": "secret"})
-        assert c.get("/progress").json() == []  # as a guest: nothing
-        assert len(c.get("/progress", headers={"X-Admin-Passcode": "secret"}).json()) == 1
-    assert db.progress()[0]["subtopic"] == "Sets"
 
 
 def test_old_database_progress_moves_to_owner(tmp_path, monkeypatch):

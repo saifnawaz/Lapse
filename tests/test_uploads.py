@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import app as app_module
 import db
 from study_ai import GenerationError
+from conftest import google_login
 
 PDF = b"%PDF-1.4 lecture one"
 
@@ -27,6 +28,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "make_client", lambda: None)
     monkeypatch.setattr(app_module, "generate", lambda client, path, content=None, text="": result())
     with TestClient(app_module.app) as c:
+        google_login(c)  # editing needs a signed-in user
         yield c
 
 

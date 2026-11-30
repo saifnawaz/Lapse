@@ -4,18 +4,19 @@ Run with:  uvicorn app:app --reload
 """
 import contextvars
 import hashlib
-import hmac
 import logging
 import os
-import time
+import secrets
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from authlib.integrations.starlette_client import OAuth, OAuthError
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.sessions import SessionMiddleware
 
 import db
 import srs
@@ -48,7 +49,7 @@ class QuotaExceeded(Exception):
     pass
 
 
-# Who the current AI action is for: {"user": user_id, "counted": bool}, set by call_ai().
+# Who the current AI action is for: {"request": Request or None, "counted": bool}, set by call_ai().
 ai_caller = contextvars.ContextVar("ai_caller", default=None)
 
 
@@ -58,13 +59,14 @@ def spend_ai_call(feature):
     One user action counts once, however many retries or uploads it needs.
     """
     caller = ai_caller.get()
-    if caller is None or caller["counted"] or caller["user"] in (None, db.OWNER):
+    if caller is None or caller["counted"] or caller["request"] is None or is_admin(caller["request"]):
         return
+    user = current_user(caller["request"])
     if db.ai_calls_today() >= TOTAL_DAILY_AI_CALLS:
         raise QuotaExceeded(DEMO_LIMIT_MESSAGE)
-    if db.ai_calls_today(caller["user"]) >= GUEST_DAILY_AI_CALLS:
+    if db.ai_calls_today(user) >= GUEST_DAILY_AI_CALLS:
         raise QuotaExceeded(GUEST_LIMIT_MESSAGE)
-    db.count_ai_call(caller["user"])
+    db.count_ai_call(user)
     caller["counted"] = True
 
 
@@ -100,10 +102,14 @@ def health():
     return {"ok": True, "db": kind}
 
 
-# ---------- Who is asking: a guest (cookie) or the admin ----------
+# ---------- Who is asking: a guest (cookie) or a signed-in Google user ----------
 
 COOKIE = "lapse_uid"
 COOKIE_DAYS = 365
+
+
+def is_https(request: Request):
+    return request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
 
 
 def valid_uuid(value):
@@ -127,47 +133,103 @@ async def guest_cookie(request: Request, call_next):
     request.state.guest_id = guest_id
     response = await call_next(request)
     if is_new:
-        https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
         response.set_cookie(COOKIE, guest_id, max_age=COOKIE_DAYS * 86400,
-                            httponly=True, samesite="lax", secure=https)
+                            httponly=True, samesite="lax", secure=is_https(request))
     return response
 
 
+# Signed session cookie (httpOnly, SameSite=Lax) holding the signed-in user's id.
+SESSION_SECRET = os.getenv("SESSION_SECRET")
+if db.is_postgres() and not SESSION_SECRET:
+    raise RuntimeError("SESSION_SECRET is not set. Production needs it to sign the login cookie.")
+app.add_middleware(
+    SessionMiddleware, secret_key=SESSION_SECRET or secrets.token_hex(32),  # locally: logins end on restart
+    session_cookie="lapse_session", max_age=30 * 86400, same_site="lax", https_only=db.is_postgres(),
+)
+
+oauth = OAuth()
+oauth.register(
+    "google", server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+    client_id=os.getenv("GOOGLE_CLIENT_ID"), client_secret=os.getenv("GOOGLE_CLIENT_SECRET"),
+    client_kwargs={"scope": "openid email profile"},
+)
+
+
+def signed_in_user(request: Request):
+    """The signed-in user's row, or None for a guest. Looked up once per request."""
+    if not hasattr(request.state, "user"):
+        user_id = request.session.get("user_id")
+        request.state.user = db.get_user(user_id) if user_id else None  # None too if the account was deleted
+    return request.state.user
+
+
+def is_admin_email(email):
+    admin = os.getenv("ADMIN_EMAIL", "").strip()
+    return bool(admin) and (email or "").casefold() == admin.casefold()
+
+
 def is_admin(request: Request):
-    """The admin sends ADMIN_PASSCODE in the X-Admin-Passcode header.
-
-    Without ADMIN_PASSCODE: locally (SQLite) you are the admin; in production nobody is.
-    """
-    passcode = os.getenv("ADMIN_PASSCODE")
-    if not passcode:
-        return not db.is_postgres()
-    given = request.headers.get("x-admin-passcode", "")
-    return hmac.compare_digest(given.encode(), passcode.encode())
+    user = signed_in_user(request)
+    return bool(user) and is_admin_email(user["email"])
 
 
-def require_admin(request: Request):
+def require_login(request: Request):
     """Dependency for upload, generate more, delete, create/rename subject and Regenerate."""
-    if not is_admin(request):
-        if request.headers.get("x-admin-passcode"):
-            time.sleep(1)  # a wrong passcode: slow down guessing
-        raise HTTPException(403, "This needs the admin passcode.")
+    if signed_in_user(request) is None:
+        raise HTTPException(401, "Sign in with Google to do this.")
+
+
+def current_user(request: Request):
+    """user_id for per-user progress: the signed-in user's id, or the guest's cookie id."""
+    user = signed_in_user(request)
+    return str(user["id"]) if user else request.state.guest_id
+
+
+@app.get("/auth/login")
+async def auth_login(request: Request):
+    if not os.getenv("GOOGLE_CLIENT_ID"):
+        raise HTTPException(503, "Google sign-in is not configured.")
+    callback = str(request.url_for("auth_callback"))
+    if is_https(request):
+        callback = callback.replace("http://", "https://", 1)  # behind Vercel's proxy
+    return await oauth.google.authorize_redirect(request, callback)
+
+
+@app.get("/auth/callback")
+async def auth_callback(request: Request):
+    """Google sends the browser back here. A new user gets the guest's progress (quiz answers and
+    card schedules; session reports are built from those), then the guest id is dropped."""
+    home = RedirectResponse("/", status_code=303)
+    try:
+        token = await oauth.google.authorize_access_token(request)
+    except OAuthError as e:
+        log.warning("Google sign-in failed: %s", e)
+        return home
+    info = token.get("userinfo") or {}
+    if not info.get("sub") or not info.get("email") or not info.get("email_verified"):
+        return home  # an unverified email could otherwise claim ADMIN_EMAIL
+    user, created = db.login_user(info["sub"], info["email"], info.get("name") or info["email"])
+    uid = str(user["id"])
+    if created:
+        db.move_progress(request.state.guest_id, uid)
+        if is_admin_email(user["email"]):
+            db.move_progress(db.OWNER, uid)  # the admin's progress from the passcode days
+        home.delete_cookie(COOKIE)
+    request.session["user_id"] = user["id"]
+    return home
+
+
+@app.post("/auth/logout")
+def auth_logout(request: Request):
+    request.session.clear()
+    return {"ok": True}
 
 
 @app.get("/me")
 def me(request: Request):
-    """What the page should show: admin controls, or the guest view with the demo banner."""
-    return {"admin": is_admin(request), "passcode_set": bool(os.getenv("ADMIN_PASSCODE"))}
-
-
-@app.post("/admin/check", dependencies=[Depends(require_admin)])
-def admin_check():
-    """The footer's Admin form calls this to test a passcode before saving it."""
-    return {"admin": True}
-
-
-def current_user(request: Request):
-    """user_id for per-user data: the admin's own progress is OWNER, everyone else is their guest id."""
-    return db.OWNER if is_admin(request) else request.state.guest_id
+    """What the page should show: the signed-in user (None for a guest) and whether they're the admin."""
+    user = signed_in_user(request)
+    return {"user": user and {"name": user["name"], "email": user["email"]}, "admin": is_admin(request)}
 
 
 def saves_pdfs():
@@ -182,7 +244,7 @@ def remove_pdf_if_unused(pdf_path):
         Path(pdf_path).unlink(missing_ok=True)
 
 
-@app.post("/generate", dependencies=[Depends(require_admin)])
+@app.post("/generate", dependencies=[Depends(require_login)])
 def generate_notes(
     file: UploadFile = File(...),
     subject: str = Form(""),
@@ -285,7 +347,7 @@ class NewSubject(BaseModel):
     name: str = Field(min_length=1, max_length=100)
 
 
-@app.post("/subjects", dependencies=[Depends(require_admin)])
+@app.post("/subjects", dependencies=[Depends(require_login)])
 def create_subject(body: NewSubject):
     """Create a subject. If one with the same name (any case) exists, return that one."""
     if not body.name.strip():
@@ -293,7 +355,7 @@ def create_subject(body: NewSubject):
     return db.get_subject(db.create_subject(body.name))
 
 
-@app.patch("/subjects/{subject_id}", dependencies=[Depends(require_admin)])
+@app.patch("/subjects/{subject_id}", dependencies=[Depends(require_login)])
 def rename_subject(subject_id: int, body: NewSubject, uid: str = Depends(current_user)):
     """Rename a subject; renaming to an existing subject's name merges the two."""
     subject = db.get_subject(subject_id)
@@ -367,7 +429,7 @@ def explain(request: Request, subject_id: int, subtopic: str, regenerate: bool =
     ?regenerate=true (admin only) asks Gemini again and replaces the saved explanation.
     """
     if regenerate:
-        require_admin(request)
+        require_login(request)
     subject = subject_or_404(subject_id)
     subtopic = subtopic.strip()
     if not subtopic:
@@ -379,7 +441,7 @@ def explain(request: Request, subject_id: int, subtopic: str, regenerate: bool =
     questions = db.subject_questions(subject["name"])
     bullets, chunks = topic_context(subject["name"], [(subtopic, stems_about(questions, subtopic))])
     data = call_ai("explain", explain_topic, subject["name"], subtopic, bullets, chunks,
-                   fresh=regenerate, user=uid)
+                   fresh=regenerate, request=request)
     db.save_explanation(subject["name"], subtopic, data)
     return {"subtopic": subtopic, **db.get_explanation(subject["name"], subtopic), "cached": False}
 
@@ -396,7 +458,8 @@ def topic_masteries(subject_name, questions, uid):
 
 
 @app.post("/subjects/{subject_id}/practice")
-def practice(subject_id: int, n: int = Query(8, ge=5, le=10), uid: str = Depends(current_user)):
+def practice(request: Request, subject_id: int, n: int = Query(8, ge=5, le=10),
+             uid: str = Depends(current_user)):
     """Make n NEW MCQs for the weakest topics and return them as a quiz.
 
     They are saved as normal questions (marked "practice": true) on the note that
@@ -410,7 +473,8 @@ def practice(subject_id: int, n: int = Query(8, ge=5, le=10), uid: str = Depends
     wanted = {topic.casefold() for topic, _ in plan}
     existing = [q["question"] for q in questions if q["subtopic"].casefold() in wanted]  # stems only
     bullets, chunks = topic_context(subject["name"], [(t, stems_about(questions, t)) for t, _ in plan])
-    mcqs = call_ai("practice", generate_practice, subject["name"], plan, bullets, existing, chunks, user=uid)
+    mcqs = call_ai("practice", generate_practice, subject["name"], plan, bullets, existing, chunks,
+                   request=request)
 
     # Which note each topic's new questions go to.
     home = {}
@@ -439,7 +503,7 @@ class WhyRequest(BaseModel):
 
 
 @app.post("/why")
-def why(body: WhyRequest, uid: str = Depends(current_user)):
+def why(request: Request, body: WhyRequest):
     """Why was my answer wrong? Saved per (question, chosen option)."""
     note = db.get_note(body.note_id)
     if note is None:
@@ -454,7 +518,7 @@ def why(body: WhyRequest, uid: str = Depends(current_user)):
     saved = db.get_why(body.note_id, body.question_index, body.chosen)
     if saved:
         return {"why": saved, "cached": True}
-    text = call_ai("why wrong", why_wrong, q["question"], q["options"], body.chosen, q["answer"], user=uid)
+    text = call_ai("why wrong", why_wrong, q["question"], q["options"], body.chosen, q["answer"], request=request)
     db.save_why(body.note_id, body.question_index, body.chosen, text)
     return {"why": text, "cached": False}
 
@@ -480,7 +544,7 @@ def get_note(note_id: int, uid: str = Depends(current_user)):
     return public_note(note)
 
 
-@app.delete("/notes/{note_id}", dependencies=[Depends(require_admin)])
+@app.delete("/notes/{note_id}", dependencies=[Depends(require_login)])
 def delete_note(note_id: int):
     """Delete a note together with its quiz attempts, flashcards and saved PDF."""
     deleted = db.delete_note(note_id)
@@ -490,12 +554,12 @@ def delete_note(note_id: int):
     return {"deleted": note_id}
 
 
-def call_ai(what, fn, *args, user=None, **kwargs):
-    """Run a Gemini call for this user (None or OWNER = no daily limit).
+def call_ai(what, fn, *args, request=None, **kwargs):
+    """Run a Gemini call for the user of this request (None or the admin = no daily limit).
 
     Over the limit gives a 429; any other failure a 502, both with a readable message.
     """
-    token = ai_caller.set({"user": user, "counted": False})
+    token = ai_caller.set({"request": request, "counted": False})
     try:
         return fn(make_client(), *args, **kwargs)
     except QuotaExceeded as e:
@@ -527,7 +591,7 @@ def generate_more(note_id, generator, existing_of):
     )
 
 
-@app.post("/notes/{note_id}/flashcards", dependencies=[Depends(require_admin)])
+@app.post("/notes/{note_id}/flashcards", dependencies=[Depends(require_login)])
 def make_flashcards(note_id: int):
     """Add new flashcards to a note (old ones are kept, duplicates skipped)."""
     note, cards = generate_more(
@@ -539,7 +603,7 @@ def make_flashcards(note_id: int):
     return {"added": total - before, "card_count": total}
 
 
-@app.post("/notes/{note_id}/mcqs", dependencies=[Depends(require_admin)])
+@app.post("/notes/{note_id}/mcqs", dependencies=[Depends(require_login)])
 def make_mcqs(note_id: int):
     """Add new MCQs to a note (old ones are kept, duplicates skipped)."""
     note, mcqs = generate_more(note_id, generate_mcqs, lambda n: [q["question"] for q in n["mcqs"]])

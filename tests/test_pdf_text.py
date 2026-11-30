@@ -8,6 +8,7 @@ from pypdf import PdfWriter
 import app as app_module
 import db
 import study_ai
+from conftest import google_login
 
 
 def text_pdf(lines, image=False):
@@ -118,6 +119,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "make_client", lambda: fake)
     monkeypatch.setattr(app_module, "UPLOAD_DIR", tmp_path / "uploads")
     with TestClient(app_module.app) as c:
+        google_login(c)  # editing needs a signed-in user
         c.fake = fake
         yield c
 

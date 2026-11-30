@@ -4,12 +4,14 @@ from fastapi.testclient import TestClient
 
 import db
 from app import app
+from conftest import google_login
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
     with TestClient(app) as c:
+        google_login(c)  # editing needs a signed-in user
         yield c
 
 

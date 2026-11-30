@@ -8,6 +8,7 @@ import app as app_module
 import db
 import study_ai
 from study_ai import BadResponse, GenerationError, unwrap, validate_notes
+from conftest import google_login
 
 
 def good_result():
@@ -117,6 +118,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "make_client", lambda: None)
     monkeypatch.setattr(app_module, "UPLOAD_DIR", tmp_path / "uploads")
     with TestClient(app_module.app) as c:
+        google_login(c)  # editing needs a signed-in user
         yield c
 
 

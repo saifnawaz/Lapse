@@ -3,6 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
+from conftest import google_login
 
 PDF = b"%PDF-1.4 tiny test pdf"
 
@@ -17,6 +18,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "UPLOAD_DIR", tmp_path / "uploads")
     monkeypatch.setattr(app_module, "make_client", lambda: None)
     with TestClient(app_module.app) as c:
+        google_login(c)  # editing needs a signed-in user
         yield c
 
 

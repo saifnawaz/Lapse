@@ -6,12 +6,8 @@ import app as app_module
 import db
 import study_ai
 
-ADMIN = {"X-Admin-Passcode": "secret"}
-
-
 @pytest.fixture
 def note_id(monkeypatch):
-    monkeypatch.setenv("ADMIN_PASSCODE", "secret")
     monkeypatch.setattr(app_module, "make_client", lambda: None)
 
     def fake_why(client, question, options, chosen, answer):
@@ -24,10 +20,10 @@ def note_id(monkeypatch):
     return db.save_note({"subject": "Math", "topic": "Sets", "mcqs": mcqs})
 
 
-def ask(client, note_id, n, headers=None):
+def ask(client, note_id, n):
     """The n-th different wrong answer (so each one is a new, uncached question)."""
     body = {"note_id": note_id, "question_index": n // 3, "chosen": n % 3 + 1}
-    return client.post("/why", json=body, headers=headers)
+    return client.post("/why", json=body)
 
 
 def test_guest_gets_10_new_answers_a_day(note_id):
@@ -52,13 +48,6 @@ def test_whole_demo_limit(note_id, monkeypatch):
         assert r.status_code == 429
         assert r.json()["detail"] == app_module.DEMO_LIMIT_MESSAGE
     assert db.ai_calls_today() == 2
-
-
-def test_admin_has_no_limit(note_id, monkeypatch):
-    monkeypatch.setattr(app_module, "TOTAL_DAILY_AI_CALLS", 0)
-    with TestClient(app_module.app) as c:
-        assert ask(c, note_id, 0, headers=ADMIN).status_code == 200
-    assert db.ai_calls_today() == 0
 
 
 def test_cached_answer_does_not_count(note_id, monkeypatch):

@@ -8,6 +8,7 @@ import app as app_module
 import db
 import study_ai
 from study_ai import normalize, only_new
+from conftest import google_login
 
 
 def mcq(question, answer=0):
@@ -42,6 +43,7 @@ class FakeClient:
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
     with TestClient(app_module.app) as c:
+        google_login(c)  # editing needs a signed-in user
         yield c
 
 

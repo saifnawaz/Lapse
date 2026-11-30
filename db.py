@@ -134,6 +134,9 @@ SQLITE_SCHEMA = [
         due_date TEXT, last_reviewed TEXT, PRIMARY KEY (user_id, card_id))""",
     """CREATE TABLE IF NOT EXISTS ai_quota (
         user_id TEXT, day TEXT, calls INTEGER, PRIMARY KEY (user_id, day))""",
+    """CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, google_sub TEXT UNIQUE NOT NULL, email TEXT, name TEXT,
+        created_at TEXT)""",
 ]
 
 POSTGRES_SCHEMA = [
@@ -168,6 +171,8 @@ POSTGRES_SCHEMA = [
         key TEXT PRIMARY KEY, feature TEXT, data TEXT, created_at TEXT)""",
     """CREATE TABLE IF NOT EXISTS ai_quota (
         user_id TEXT, day TEXT, calls INTEGER, PRIMARY KEY (user_id, day))""",
+    """CREATE TABLE IF NOT EXISTS users (
+        id BIGSERIAL PRIMARY KEY, google_sub TEXT UNIQUE NOT NULL, email TEXT, name TEXT, created_at TEXT)""",
 ]
 
 
@@ -755,6 +760,41 @@ def count_ai_call(user_id):
                ON CONFLICT (user_id, day) DO UPDATE SET calls = ai_quota.calls + 1""",
             (user_id, utc_day()),
         )
+
+
+# ---------- Users (Google accounts) ----------
+
+def get_user(user_id):
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def login_user(google_sub, email, name):
+    """Find or create the user for this Google account. Returns (user, created)."""
+    with connect() as conn:
+        row = conn.execute("SELECT id FROM users WHERE google_sub = ?", (google_sub,)).fetchone()
+        if row:
+            conn.execute("UPDATE users SET email = ?, name = ? WHERE id = ?", (email, name, row["id"]))
+            user_id, created = row["id"], False
+        else:
+            user_id = conn.insert("INSERT INTO users (google_sub, email, name, created_at) VALUES (?, ?, ?, ?)",
+                                  (google_sub, email, name, now()))
+            created = True
+    return get_user(user_id), created
+
+
+def move_progress(from_user, to_user):
+    """Give from_user's quiz answers and card schedules to to_user (a guest who just signed in)."""
+    with connect() as conn:
+        conn.execute("UPDATE attempts SET user_id = ? WHERE user_id = ?", (to_user, from_user))
+        conn.execute(
+            """INSERT INTO card_state (user_id, card_id, ease, interval_days, repetitions, due_date, last_reviewed)
+               SELECT ?, card_id, ease, interval_days, repetitions, due_date, last_reviewed
+               FROM card_state WHERE user_id = ? ON CONFLICT DO NOTHING""",
+            (to_user, from_user),
+        )
+        conn.execute("DELETE FROM card_state WHERE user_id = ?", (from_user,))
 
 
 if __name__ == "__main__":  # one-time schema setup, e.g. against the production DATABASE_URL
