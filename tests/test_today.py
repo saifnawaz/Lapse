@@ -17,7 +17,7 @@ def client():
 
 
 def test_today_empty(client):
-    assert client.get("/today").json() == {"due": 0, "weakest": None, "last_score": None}
+    assert client.get("/today").json() == {"due": 0, "weakest": None, "last_score": None, "subjects": 0}
 
 
 def test_today_with_data(client):

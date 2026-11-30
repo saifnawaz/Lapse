@@ -310,10 +310,10 @@ def subject_summaries(subject_id=None, user_id=OWNER, owner=None):
                (SELECT COUNT(*) FROM cards c JOIN notes n ON n.id = c.note_id
                   LEFT JOIN card_state cs ON cs.card_id = c.id AND cs.user_id = ?
                   WHERE {same_subject} AND (cs.due_date IS NULL OR cs.due_date <= ?)) AS due_today,
-               (SELECT COUNT(*) FROM attempts a
-                  WHERE a.user_id = ? AND LOWER(a.subject) = LOWER(s.name)) AS attempts,
-               (SELECT COALESCE(SUM(correct), 0) FROM attempts a
-                  WHERE a.user_id = ? AND LOWER(a.subject) = LOWER(s.name)) AS correct
+               (SELECT COUNT(*) FROM attempts a JOIN notes n ON n.id = a.note_id
+                  WHERE a.user_id = ? AND {same_subject}) AS attempts,
+               (SELECT COALESCE(SUM(a.correct), 0) FROM attempts a JOIN notes n ON n.id = a.note_id
+                  WHERE a.user_id = ? AND {same_subject}) AS correct
         FROM subjects s WHERE COALESCE(s.user_id, '') = ?
     """
     params = [user_id, today(), user_id, user_id, owner or ""]
@@ -583,17 +583,22 @@ def mastery_score(correct, attempts):
     return (correct + 1) / (attempts + 2)
 
 
-def progress(subject=None, user_id=OWNER):
-    """One row per (subject, subtopic) with raw accuracy %, lowest mastery first.
+# Stats count only answers on notes of the owner the user is looking at (their own subjects, or the
+# demo for guests), so answers on demo notes a user never loaded don't show up.
+VISIBLE_NOTE = "note_id IN (SELECT id FROM notes WHERE COALESCE(user_id, '') = ?)"
+
+
+def progress(subject=None, user_id=OWNER, owner=None):
+    """One row per (subject, subtopic) with raw accuracy %, lowest mastery first, on the owner's notes.
 
     The smoothed mastery score is only used for sorting; it is not returned.
     """
-    sql = """
+    sql = f"""
         SELECT MIN(subject) AS subject, MIN(subtopic) AS subtopic,
                COUNT(*) AS attempts, SUM(correct) AS correct
-        FROM attempts WHERE user_id = ?
+        FROM attempts WHERE user_id = ? AND {VISIBLE_NOTE}
     """
-    params = [user_id]
+    params = [user_id, owner or ""]
     if subject:
         sql += " AND LOWER(subject) = LOWER(?)"
         params.append(subject)
@@ -612,10 +617,11 @@ def progress(subject=None, user_id=OWNER):
     return rows
 
 
-def last_score(user_id=OWNER):
-    """Score on the most recent (local) day with quiz answers, or None if there are none."""
+def last_score(user_id=OWNER, owner=None):
+    """Score on the most recent (local) day with quiz answers on the owner's notes, or None if there are none."""
     with connect() as conn:
-        rows = conn.execute("SELECT correct, created_at FROM attempts WHERE user_id = ?", (user_id,)).fetchall()
+        rows = conn.execute(f"SELECT correct, created_at FROM attempts WHERE user_id = ? AND {VISIBLE_NOTE}",
+                            (user_id, owner or "")).fetchall()
     if not rows:
         return None
     days = [(local_day(r["created_at"]), r["correct"]) for r in rows]

@@ -227,10 +227,20 @@ def current_user(request: Request):
 def content_owner(request: Request):
     """Whose subjects and notes this request sees: the signed-in user's, or None = the demo (guests).
 
-    Someone else's subject, note or card is simply not found (404), never 403.
+    Someone else's subject, note or card is simply not found (404). The admin manages the demo by
+    sending "X-Demo: 1" (the #/demo/... pages do); anyone else sending it gets 403.
     """
+    if request.headers.get("x-demo") == "1":
+        if not is_admin(request):
+            raise HTTPException(403, "Only the admin can manage demo content.")
+        return None
     user = signed_in_user(request)
     return str(user["id"]) if user else None
+
+
+def guest_id(request: Request):
+    """The guest's id for a guest, else None (their own practice MCQs on demo notes: extra_mcqs)."""
+    return None if signed_in_user(request) else request.state.guest_id
 
 
 @app.get("/auth/login")
@@ -398,13 +408,14 @@ def today_summary(uid: str = Depends(current_user), owner: str | None = Depends(
     """Home page "Today" box: cards due, weakest topic overall, score on the last quiz day."""
     subjects = db.subject_summaries(user_id=uid, owner=owner)
     ids = {s["name"].lower(): s["id"] for s in subjects}
-    weakest = next(iter(db.progress(user_id=uid)), None)
+    weakest = next(iter(db.progress(user_id=uid, owner=owner)), None) if subjects else None
     if weakest:
         weakest["subject_id"] = ids.get((weakest["subject"] or "").lower())
     return {
         "due": sum(s["due_today"] for s in subjects),
         "weakest": weakest,
-        "last_score": db.last_score(uid),
+        "last_score": db.last_score(uid, owner) if subjects else None,
+        "subjects": len(subjects),
     }
 
 
@@ -438,34 +449,29 @@ def get_subject(subject_id: int, uid: str = Depends(current_user), owner: str | 
     subject = db.get_subject(subject_id, uid, owner)
     if subject is None:
         raise HTTPException(404, "Subject not found.")
-    subject["weakest"] = db.progress(subject["name"], user_id=uid)[:3]
+    subject["weakest"] = db.progress(subject["name"], user_id=uid, owner=owner)[:3]
     return subject
 
 
 @app.get("/subjects/{subject_id}/quiz")
-def subject_quiz(subject_id: int, n: int = Query(10, ge=1, le=50), subtopic: str | None = None,
+def subject_quiz(request: Request, subject_id: int, n: int = Query(10, ge=1, le=50), subtopic: str | None = None,
                  uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Mixed MCQs from all PDFs in a subject; weak topics come up more often.
 
     With ?subtopic=..., only that topic (used by the "Practice" buttons).
     """
     subject = subject_or_404(subject_id, owner)
-    questions = db.subject_questions(subject["name"], owner, guest_of(uid, owner))
+    questions = db.subject_questions(subject["name"], owner, guest_id(request))
     if subtopic:
         questions = [q for q in questions if q["subtopic"].casefold() == subtopic.casefold()]
     mastery = {
         r["subtopic"].casefold(): db.mastery_score(r["correct"], r["attempts"])
-        for r in db.progress(subject["name"], user_id=uid)
+        for r in db.progress(subject["name"], user_id=uid, owner=owner)
     }
     return pick_questions(questions, mastery, n)
 
 
 # ---------- AI tutor ----------
-
-def guest_of(uid, owner):
-    """The guest id when the request is from a guest (demo content), else None."""
-    return uid if owner is None else None
-
 
 def subject_or_404(subject_id, owner):
     subject = db.get_subject(subject_id, owner=owner)
@@ -513,13 +519,13 @@ def explain(request: Request, subject_id: int, subtopic: str, regenerate: bool =
     return {"subtopic": subtopic, **db.get_explanation(subject["name"], subtopic, owner), "cached": False}
 
 
-def topic_masteries(subject_name, questions, uid):
+def topic_masteries(subject_name, questions, uid, owner):
     """[(subtopic, smoothed mastery)] for every topic that has questions or attempts.
 
     Topics never answered count as 0.5, like in the quiz picker.
     """
     topics = {q["subtopic"].casefold(): (q["subtopic"], 0.5) for q in questions}
-    for r in db.progress(subject_name, user_id=uid):
+    for r in db.progress(subject_name, user_id=uid, owner=owner):
         topics[r["subtopic"].casefold()] = (r["subtopic"], db.mastery_score(r["correct"], r["attempts"]))
     return list(topics.values())
 
@@ -534,9 +540,9 @@ def practice(request: Request, subject_id: int, n: int = Query(8, ge=5, le=10),
     A guest's go only to that guest (extra_mcqs): demo notes never change.
     """
     subject = subject_or_404(subject_id, owner)
-    guest = guest_of(uid, owner)
+    guest = guest_id(request)
     questions = db.subject_questions(subject["name"], owner, guest)
-    plan = plan_practice(topic_masteries(subject["name"], questions, uid), n)
+    plan = plan_practice(topic_masteries(subject["name"], questions, uid, owner), n)
     if not plan:
         raise HTTPException(400, "This subject has no questions yet. Upload a PDF first.")
     wanted = {topic.casefold() for topic, _ in plan}
@@ -573,10 +579,9 @@ class WhyRequest(BaseModel):
 
 
 @app.post("/why")
-def why(request: Request, body: WhyRequest, uid: str = Depends(current_user),
-        owner: str | None = Depends(content_owner)):
+def why(request: Request, body: WhyRequest, owner: str | None = Depends(content_owner)):
     """Why was my answer wrong? Saved per (question, chosen option)."""
-    note = db.get_note(body.note_id, owner, guest_of(uid, owner))
+    note = db.get_note(body.note_id, owner, guest_id(request))
     if note is None:
         raise HTTPException(404, "Note not found.")
     if not 0 <= body.question_index < len(note["mcqs"]):
@@ -608,8 +613,8 @@ def list_notes(subject: str | None = None, owner: str | None = Depends(content_o
 
 
 @app.get("/notes/{note_id}")
-def get_note(note_id: int, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
-    note = db.get_note(note_id, owner, guest_of(uid, owner))
+def get_note(request: Request, note_id: int, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
+    note = db.get_note(note_id, owner, guest_id(request))
     if note is None:
         raise HTTPException(404, "Note not found.")
     note["accuracy"] = db.note_accuracy(note_id, uid)  # None if this user never tried the quiz
@@ -703,8 +708,8 @@ class Attempt(BaseModel):
 
 
 @app.post("/attempts")
-def record_attempt(attempt: Attempt, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
-    note = db.get_note(attempt.note_id, owner, guest_of(uid, owner))
+def record_attempt(request: Request, attempt: Attempt, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
+    note = db.get_note(attempt.note_id, owner, guest_id(request))
     if note is None:
         raise HTTPException(404, "Note not found.")
     if not 0 <= attempt.question_index < len(note["mcqs"]):
@@ -725,8 +730,9 @@ def record_attempt(attempt: Attempt, uid: str = Depends(current_user), owner: st
 
 
 @app.get("/progress")
-def get_progress(subject: str | None = None, uid: str = Depends(current_user)):
-    return db.progress(subject, user_id=uid)
+def get_progress(subject: str | None = None, uid: str = Depends(current_user),
+                 owner: str | None = Depends(content_owner)):
+    return db.progress(subject, user_id=uid, owner=owner)
 
 
 # ---------- Flashcards ----------
@@ -758,6 +764,8 @@ def review_card(card_id: int, review: Review, uid: str = Depends(current_user), 
 @app.post("/demo/copy", dependencies=[Depends(require_login)])
 def copy_demo(owner: str | None = Depends(content_owner)):
     """"Load demo subjects": copy the demo content into the signed-in user's own account."""
+    if owner is None:
+        raise HTTPException(400, "The demo can't be copied into itself.")
     return {"copied": db.copy_demo(owner)}
 
 

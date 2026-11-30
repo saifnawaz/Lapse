@@ -160,3 +160,83 @@ def test_delete_account_removes_only_their_data(two_users):
     [subject] = b.get("/subjects").json()
     assert subject["attempts"] == 1 and subject["due_today"] == 0
     assert db.count_cards(nid_b) == 1
+
+
+# ---------- stats only count subjects the user can see ----------
+
+def test_user_without_subjects_sees_empty_today_and_progress():
+    demo = db.save_note({"subject": "Math", "topic": "Sets", "mcqs": [mcq("Sets")],
+                         "flashcards": [{"front": "f", "back": "b"}]})
+    with TestClient(app_module.app) as c:
+        c.post("/attempts", json={"note_id": demo, "question_index": 0, "chosen": 1})  # as a guest: wrong
+        assert c.get("/today").json()["weakest"]["subtopic"] == "Sets"  # guests count demo content
+        assert c.get("/today").json()["last_score"]["attempts"] == 1
+        google_login(c)  # the attempt moves to the new account, on a demo note they haven't loaded
+        assert c.get("/today").json() == {"due": 0, "weakest": None, "last_score": None, "subjects": 0}
+        assert c.get("/progress").json() == []
+
+        c.post("/demo/copy")  # once loaded, the old answer counts again (it points at their copy)
+        today = c.get("/today").json()
+        assert today["subjects"] == 1 and today["weakest"]["subtopic"] == "Sets"
+        assert today["last_score"]["attempts"] == 1
+
+
+def test_stats_ignore_demo_answers_next_to_own_subjects():
+    demo = db.save_note({"subject": "Math", "topic": "Sets", "mcqs": [mcq("Sets")]})
+    with TestClient(app_module.app) as c:
+        c.post("/attempts", json={"note_id": demo, "question_index": 0, "chosen": 1})
+        uid = google_login(c)
+        db.save_note({"subject": "Physics", "topic": "Motion", "mcqs": [mcq("Speed")]}, uid)
+        assert c.get("/today").json()["weakest"] is None
+        assert c.get("/progress").json() == []
+        [physics] = c.get("/subjects").json()
+        assert physics["attempts"] == 0
+
+
+# ---------- the admin manages the demo (X-Demo: 1) ----------
+
+DEMO = {"X-Demo": "1"}
+
+
+@pytest.fixture
+def admin_and_user(two_users, monkeypatch):
+    monkeypatch.setenv("ADMIN_EMAIL", "a@example.com")
+    monkeypatch.setattr(app_module, "generate", lambda *a, **k: {
+        "subject": "x", "topic": "Uploaded", "notes": ["n"], "flashcards": [], "mcqs": [mcq("Up")]})
+    monkeypatch.setattr(app_module, "UPLOAD_DIR", __import__("pathlib").Path(db.DB_PATH).parent / "uploads")
+    return two_users
+
+
+def test_admin_can_edit_demo(admin_and_user):
+    admin, _, _, _ = admin_and_user
+    demo = db.save_note({"subject": "Math", "topic": "Sets", "notes": ["n"], "mcqs": [mcq("Sets")]})
+    sid = db.create_subject("Math")
+    assert [s["name"] for s in admin.get("/subjects", headers=DEMO).json()] == ["Math"]
+    assert admin.get("/subjects").json() == []  # their own list is separate
+
+    r = admin.post("/generate", files={"file": ("a.pdf", b"%PDF-1.4 x", "application/pdf")},
+                   data={"subject": "Math"}, headers=DEMO)
+    assert r.status_code == 200
+    assert db.get_note(r.json()["id"]) is not None  # saved as demo content
+    assert admin.post(f"/notes/{demo}/mcqs", headers=DEMO).status_code == 200
+    assert len(db.get_note(demo)["mcqs"]) == 2
+    assert admin.patch(f"/subjects/{sid}", json={"name": "Maths"}, headers=DEMO).json()["name"] == "Maths"
+    assert admin.delete(f"/notes/{demo}", headers=DEMO).status_code == 200
+    assert db.get_note(demo) is None
+    assert admin.post("/demo/copy", headers=DEMO).status_code == 400
+
+
+def test_normal_user_cannot_edit_demo(admin_and_user):
+    _, user, _, _ = admin_and_user
+    demo = db.save_note({"subject": "Math", "topic": "Sets", "notes": ["n"], "mcqs": [mcq("Sets")]})
+    sid = db.create_subject("Math")
+    for headers, status in (({}, 404), (DEMO, 403)):
+        assert user.delete(f"/notes/{demo}", headers=headers).status_code == status
+        assert user.post(f"/notes/{demo}/mcqs", headers=headers).status_code == status
+        assert user.patch(f"/subjects/{sid}", json={"name": "X"}, headers=headers).status_code == status
+    r = user.post("/generate", files={"file": ("a.pdf", b"%PDF-1.4 x", "application/pdf")},
+                  data={"subject": "Math"}, headers=DEMO)
+    assert r.status_code == 403
+    with TestClient(app_module.app) as guest:
+        assert guest.get("/subjects", headers=DEMO).status_code == 403
+    assert len(db.get_note(demo)["mcqs"]) == 1 and db.subject_names() == ["Math"]
