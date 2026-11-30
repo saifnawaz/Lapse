@@ -32,6 +32,11 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// setChildren(node, ...) without null/undefined/false: the native call would print them as text.
+function setChildren(node, ...kids) {
+  node.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
+}
+
 // Read a JSON response, or throw an Error with a readable message.
 // Works even if the server sent plain text (e.g. "Internal Server Error").
 async function readJson(res) {
@@ -81,10 +86,10 @@ async function loadMe() {
 function renderAuthSlot() {
   const slot = document.getElementById("auth-slot");
   if (!signedIn()) {
-    slot.replaceChildren(btn("secondary", "Sign in with Google", { href: "/auth/login", small: true }));
+    setChildren(slot, btn("secondary", "Sign in with Google", { href: "/auth/login", small: true }));
     return;
   }
-  slot.replaceChildren(
+  setChildren(slot, 
     el("a", { href: "#/settings", class: "auth-name", title: ME.user.email }, ME.user.name),
     ME.admin ? el("span", { class: "role-badge" }, "Admin") : null,
     btn("secondary", "Sign out", { small: true, onclick: signOut }));
@@ -217,7 +222,7 @@ document.addEventListener("keydown", (event) => {
 function setBreadcrumb(items) {
   const crumbs = items.length ? [{ label: "Subjects", href: "#/" }, ...items] : [];
   const nav = document.getElementById("breadcrumb");
-  nav.replaceChildren(...crumbs.flatMap((c, i) => {
+  setChildren(nav, ...crumbs.flatMap((c, i) => {
     const last = i === crumbs.length - 1;
     const node = last ? el("span", { class: "current" }, c.label) : el("a", { href: c.href }, c.label);
     return i === 0 ? [node] : [el("span", { class: "sep" }, icon("chevron")), node];
@@ -252,7 +257,7 @@ async function route() {
     }
   } catch (err) {
     setBreadcrumb([]);
-    app.replaceChildren(section("",
+    setChildren(app, section("",
       label("Error"),
       el("p", { class: "error lede" }, err.message),
       el("div", { class: "btn-row spaced" }, btn("secondary", "Back to subjects", { href: "#/" }, "back"))));
@@ -267,7 +272,7 @@ async function showHome() {
   setBreadcrumb([]);
   const [subjects, today, demoSubjects] = await Promise.all([
     api("/subjects"), api("/today"), ME.admin ? api("/subjects", { headers: { "X-Demo": "1" } }) : null]);
-  app.replaceChildren(
+  setChildren(app, 
     section("hero",
       el("div", { class: "hero-text" },
         label("Lecture revision"),
@@ -421,7 +426,7 @@ async function showSubject(id, tab, extra) {
     key, text, `${S()}/${id}/${key}`, key === "revision" && subject.due_today ? subject.due_today : undefined,
   ]);
   const body = el("div", { class: "tab-body" });
-  app.replaceChildren(
+  setChildren(app, 
     section("page-head",
       el("div", { class: "page-head-grid" },
         el("div", {}, label(DEMO ? "Demo subject (public)" : "Subject"), el("h1", { class: "h1" }, subject.name),
@@ -552,7 +557,7 @@ async function renderExplain(body, s, topic) {
       const path = `/subjects/${s.id}/topics/${encodeURIComponent(topic)}/explain`;
       const e = await api(regenerate ? `${path}?regenerate=true` : path, { method: "POST" });
       status.textContent = "";
-      content.replaceChildren(
+      setChildren(content, 
         el("div", { class: "explain-text" }, e.explanation.map((text) => el("p", {}, rich(text)))),
         el("div", { class: "card worked" },
           label("Worked example"),
@@ -705,7 +710,7 @@ function pad2(n) {
 // opts: {title, backHref, practice}. Practice rounds don't save attempts.
 function runQuiz(container, questions, opts) {
   if (!questions.length) {
-    container.replaceChildren(el("p", { class: "muted" },
+    setChildren(container, el("p", { class: "muted" },
       signedIn() ? "No questions yet. Upload a PDF or generate more MCQs." : "No questions here yet."));
     return;
   }
@@ -739,7 +744,7 @@ function runQuiz(container, questions, opts) {
         options[q.answer].append(mark(true));
       }
       explanation.className = `explanation ${correct ? "ok" : "no"}`;
-      explanation.replaceChildren(label(correct ? "Correct" : "Not quite"),
+      setChildren(explanation, label(correct ? "Correct" : "Not quite"),
         q.explanation ? el("p", {}, rich(q.explanation)) : null);
       footer.hidden = false;
       results.push({ q, chosen: j, correct });
@@ -757,7 +762,7 @@ function runQuiz(container, questions, opts) {
     };
 
     const title = opts.title || "Quiz";
-    container.replaceChildren(el("div", { class: "session" },
+    setChildren(container, el("div", { class: "session" },
       sessionHead(q.practice ? `${title} · new question` : title,
         index, questions.length, `${pad2(index + 1)} / ${pad2(questions.length)}`),
       el("p", { class: "question-text" }, rich(q.question)),
@@ -807,7 +812,7 @@ function whyButton(q, chosen) {
     text.textContent = "Working it out...";
     try {
       const r = await postJson("/why", { note_id: q.note_id, question_index: q.question_index, chosen });
-      text.replaceChildren(...rich(r.why));
+      setChildren(text, ...rich(r.why));
       button.hidden = true;
     } catch (err) {
       text.className = "m-why error";
@@ -836,7 +841,7 @@ function showReport(container, r) {
   const pct = total ? Math.round((100 * r.good) / total) : 0;
   const topics = unique(r.topics);
 
-  container.replaceChildren(el("div", { class: "report" },
+  setChildren(container, el("div", { class: "report" },
     el("div", { class: "report-head" },
       el("div", {}, label("Session report"), el("h2", { class: "h2" }, "Session complete")),
       pixels("..gkl.k.gk..")),
@@ -880,7 +885,7 @@ function days(n) {
 // card on its first answer, so they are not sent to the server again.
 function runRevision(container, cards, opts) {
   if (!cards.length) {
-    container.replaceChildren(el("div", { class: "empty" },
+    setChildren(container, el("div", { class: "empty" },
       label(opts.practice ? "Practice" : "Daily Revision"),
       el("h2", { class: "h2" }, "All done for today."),
       el("p", { class: "muted" }, "No cards are due in this subject. New ones come back on their review day."),
@@ -906,15 +911,15 @@ function runRevision(container, cards, opts) {
   const head = el("div");
   const feedback = el("p", { class: "feedback", hidden: true });
 
-  container.replaceChildren(el("div", { class: "session revision" }, head, cardBox, buttons, feedback));
+  setChildren(container, el("div", { class: "session revision" }, head, cardBox, buttons, feedback));
 
   function render() {
     if (!queue.length) return finishRevision(container, [...firstAnswer.values()], opts);
-    head.replaceChildren(sessionHead(opts.practice ? "Practice mistakes" : "Daily Revision",
+    setChildren(head, sessionHead(opts.practice ? "Practice mistakes" : "Daily Revision",
       firstAnswer.size, cards.length, `${queue.length} left`));
     flipped = false;
-    front.replaceChildren(...rich(queue[0].card.front));
-    back.replaceChildren(...rich(queue[0].card.back));
+    setChildren(front, ...rich(queue[0].card.front));
+    setChildren(back, ...rich(queue[0].card.back));
     backBox.hidden = true;
     hint.hidden = false;
     cardBox.classList.remove("flipped");
@@ -1056,7 +1061,7 @@ async function showPdf(sid, nid, tab) {
 
   const acc = note.accuracy;
   const body = el("div", { class: "tab-body" });
-  app.replaceChildren(
+  setChildren(app, 
     section("page-head",
       el("div", { class: "page-head-grid" },
         el("div", {},
@@ -1166,7 +1171,7 @@ async function showUsage() {
   const n = (value) => Number(value || 0).toLocaleString();
   const sum = (key) => rows.reduce((total, r) => total + r[key], 0);
   const total = sum("tokens");
-  app.replaceChildren(
+  setChildren(app, 
     section("page-head usage-head",
       el("div", { class: "page-head-grid" },
         el("div", {}, label("Usage"), el("h1", { class: "h1" }, "Gemini tokens")),
@@ -1197,7 +1202,7 @@ async function showSettings() {
   setBreadcrumb([{ label: "Settings" }]);
   await loadMe();
   if (!signedIn()) {
-    app.replaceChildren(section("",
+    setChildren(app, section("",
       label("Settings"),
       el("p", { class: "lede" }, "Sign in with Google to get your own subjects and settings."),
       el("div", { class: "btn-row spaced" }, btn("primary", "Sign in with Google", { href: "/auth/login" }))));
@@ -1221,7 +1226,7 @@ async function showSettings() {
     }
   } }, "trash");
 
-  app.replaceChildren(
+  setChildren(app, 
     section("",
       el("div", {}, label("Settings"), el("h1", { class: "h1" }, ME.user.name),
         el("p", { class: "muted num" }, ME.user.email),
@@ -1262,7 +1267,7 @@ function showLanding() {
     "Every answer is tracked, so your weak topics come up first.",
     "Flashcards come back on a spaced repetition schedule, just before you would forget them.",
   ];
-  app.replaceChildren(section("landing",
+  setChildren(app, section("landing",
     el("div", { class: "landing-text" },
       brandMark(),
       label("Lecture revision"),
@@ -1286,7 +1291,7 @@ function showLanding() {
 function showPrivacy() {
   setBreadcrumb([{ label: "Privacy" }]);
   const part = (title, ...lines) => [el("h2", { class: "h3" }, title), lines.map((t) => el("p", {}, t))];
-  app.replaceChildren(section("",
+  setChildren(app, section("",
     label("Privacy"),
     el("h1", { class: "h1" }, "What Lapse keeps"),
     el("div", { class: "prose" },
