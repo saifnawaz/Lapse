@@ -595,3 +595,10 @@ body.landing-page main { display: flex; flex-direction: column; justify-content:
   .landing .brand { margin-bottom: var(--s6); }
   .landing-card { padding: var(--s5); }
 }
+
+/* ================= Math (KaTeX) ================= */
+.katex { font-size: 1.1em; }
+.katex-display { margin: var(--s3) 0; padding: var(--s1) 0; overflow-x: auto; overflow-y: hidden; } /* wide matrices scroll */
+/* Flex rows and grid columns grow to their widest content; min-width: 0 lets them shrink, so wide math scrolls inside. */
+:where(.split, .notes li, .key-points li, .option, .m-answer, .m-yours) > * { min-width: 0; }
+.math-raw { color: var(--grey-3); } /* a formula KaTeX couldn't parse: raw text in mono (.ic) */

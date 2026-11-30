@@ -117,10 +117,33 @@ function postJson(path, body) {
   });
 }
 
-// AI text with `inline code`: the part between backticks becomes <code class="ic">, without the backticks.
-// Returns a list for el(); a lone backtick stays as it is.
+// AI text with `inline code` and $math$: the part between backticks becomes <code class="ic"> (never
+// rendered as math); $...$ and $$...$$ elsewhere are rendered by KaTeX. Returns a list for el().
 function rich(text) {
-  return String(text ?? "").split(/`([^`\n]+)`/).map((part, i) => (i % 2 ? el("code", { class: "ic" }, part) : part));
+  return String(text ?? "").split(/`([^`\n]+)`/).map((part, i) => (i % 2 ? el("code", { class: "ic" }, part) : math(part)));
+}
+
+const MATH_SPAN = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g; // $$block$$ or $inline$
+
+// Text with $...$ / $$...$$ -> KaTeX. A formula that doesn't parse shows as its raw text in mono instead
+// of breaking the page. Old notes without $ (unicode symbols like ∧ ¬) stay plain text.
+function math(text) {
+  if (!text.includes("$") || !window.katex) return text;
+  const parts = [];
+  let last = 0;
+  for (const m of text.matchAll(MATH_SPAN)) {
+    parts.push(text.slice(last, m.index));
+    const span = el("span");
+    try {
+      katex.render(m[1] ?? m[2], span, { displayMode: m[1] !== undefined, throwOnError: true });
+      parts.push(span);
+    } catch {
+      parts.push(el("code", { class: "ic math-raw" }, m[0]));
+    }
+    last = m.index + m[0].length;
+  }
+  parts.push(text.slice(last));
+  return parts;
 }
 
 function plural(n, word) {
