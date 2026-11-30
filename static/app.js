@@ -285,7 +285,7 @@ async function showHome() {
         el("h2", { class: "h2" }, "Your subjects"),
         el("span", { class: "muted num" }, plural(subjects.length, "subject"))),
       el("div", { class: "grid-lined subject-grid" },
-        subjects.map(subjectCard),
+        subjects.map((s) => subjectCard(s)),
         signedIn() ? newSubjectCard() : null),
       subjects.length ? null : el("p", { class: "muted spaced" },
         signedIn() ? "Create your first subject and upload PDFs into it, or start from the demo subjects." : "No subjects yet."),
