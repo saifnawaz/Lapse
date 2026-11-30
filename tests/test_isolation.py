@@ -139,3 +139,24 @@ def test_load_demo_copies_into_own_account_and_keeps_guest_progress():
     assert db.get_note(demo) is not None and db.count_cards(demo) == 1
     with TestClient(app_module.app) as guest:
         assert guest.post("/demo/copy").status_code == 401
+
+
+def test_delete_account_removes_only_their_data(two_users):
+    a, b, ua, ub = two_users
+    nid_a, nid_b = math_note(ua), math_note(ub)
+    for client, nid in ((a, nid_a), (b, nid_b)):
+        client.post("/attempts", json={"note_id": nid, "question_index": 0, "chosen": 0})
+        card = client.get("/cards/due").json()[0]["id"]
+        client.post(f"/cards/{card}/review", json={"quality": 4})
+
+    assert a.delete("/account").json() == {"deleted": True}
+    assert a.get("/me").json()["user"] is None  # signed out
+    assert db.get_user(ua) is None and db.get_note(nid_a, ua) is None
+    with db.connect() as conn:
+        for table in ("attempts", "card_state"):
+            assert conn.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE user_id = ?", (ua,)).fetchone()["n"] == 0
+        assert conn.execute("SELECT COUNT(*) AS n FROM subjects WHERE user_id = ?", (ua,)).fetchone()["n"] == 0
+    # B is untouched.
+    [subject] = b.get("/subjects").json()
+    assert subject["attempts"] == 1 and subject["due_today"] == 0
+    assert db.count_cards(nid_b) == 1

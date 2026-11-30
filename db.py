@@ -885,6 +885,25 @@ def copy_demo(owner):
     return copied
 
 
+def delete_user(user_id):
+    """Delete a user with everything they own and their progress, in one transaction.
+
+    Returns the PDF paths their notes used, so the caller can remove files nobody else uses.
+    """
+    theirs = "SELECT id FROM notes WHERE user_id = ?"
+    with connect() as conn:
+        paths = [r["pdf_path"] for r in conn.execute("SELECT pdf_path FROM notes WHERE user_id = ?", (user_id,))]
+        conn.execute(f"DELETE FROM card_state WHERE user_id = ? OR card_id IN (SELECT id FROM cards WHERE note_id IN ({theirs}))",
+                     (user_id, user_id))
+        conn.execute(f"DELETE FROM attempts WHERE user_id = ? OR note_id IN ({theirs})", (user_id, user_id))
+        conn.execute(f"DELETE FROM why_wrong WHERE note_id IN ({theirs})", (user_id,))
+        conn.execute(f"DELETE FROM cards WHERE note_id IN ({theirs})", (user_id,))
+        for table in ("notes", "subjects", "explanations", "quota"):
+            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ?", (int(user_id),))
+    return [p for p in paths if p]
+
+
 if __name__ == "__main__":  # one-time schema setup, e.g. against the production DATABASE_URL
     init_db()
     print("Schema ready:", "postgres" if is_postgres() else DB_PATH)

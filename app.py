@@ -273,6 +273,15 @@ def auth_logout(request: Request):
     return {"ok": True}
 
 
+@app.delete("/account", dependencies=[Depends(require_login)])
+def delete_account(request: Request, uid: str = Depends(current_user)):
+    """Settings > "Delete my account and data": everything the user owns, their progress and the account."""
+    for path in db.delete_user(uid):
+        remove_pdf_if_unused(path)
+    request.session.clear()
+    return {"deleted": True}
+
+
 @app.get("/me")
 def me(request: Request):
     """What the page should show: the signed-in user (None for a guest) and whether they're the admin."""
