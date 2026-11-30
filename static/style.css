@@ -572,7 +572,6 @@ code.ic { padding: 0.05em 0.3em; background: #ebebe7; font-family: var(--font-mo
 
 /* ================= Landing page and privacy ================= */
 body.landing-page .topbar, body.landing-page .demo-banner { display: none; }
-body.landing-page main { display: flex; flex-direction: column; justify-content: center; } /* no empty band below */
 .landing { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); gap: var(--s7);
   align-items: center; padding-top: var(--s8); padding-bottom: var(--s8); }
 .landing-text { position: relative; } /* mobile: .pixels sits in its top-right corner */
@@ -591,6 +590,7 @@ body.landing-page main { display: flex; flex-direction: column; justify-content:
 .prose h2:first-child { margin-top: 0; }
 .prose p + p { margin-top: var(--s2); }
 @media (max-width: 760px) {
+  body.landing-page main { display: flex; flex-direction: column; justify-content: center; }
   .landing { grid-template-columns: 1fr; gap: var(--s6); padding-top: var(--s6); padding-bottom: var(--s6); }
   .landing .brand { margin-bottom: var(--s6); }
   .landing-card { padding: var(--s5); }
@@ -669,4 +669,38 @@ html.ai-cursor, html.ai-cursor * { cursor: none !important; } /* the pixel curso
   .stats-3 > * { min-width: 0; } /* a long label ("REMEMBERED") can't push the grid wider */
   .stat { padding: var(--s3) var(--s2); }
   .stat .label { letter-spacing: 0.06em; }
+}
+
+/* ================= Landing on desktop: header bar, hero from the top, live previews ================= */
+.landing-nav { display: none; }
+@media (min-width: 761px) {
+  body.landing-page .topbar { display: flex; } /* the same header as every page... */
+  body.landing-page .breadcrumb, body.landing-page .topnav:not(.landing-nav), body.landing-page #auth-slot { display: none; }
+  body.landing-page .landing-nav { display: flex; align-items: center; } /* ...with Privacy and Try the demo */
+  .landing .brand { display: none; } /* the header already shows the logo */
+  .landing { align-items: start; padding-top: var(--s7); padding-bottom: var(--s7); } /* card top = label top */
+}
+.preview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s5); margin-top: var(--s5); }
+.preview { display: flex; flex-direction: column; gap: var(--s3); }
+.preview > .label { margin: 0; }
+.preview-line { font-size: 0.9rem; }
+.preview-flash { display: block; width: 100%; min-height: 9rem; padding: var(--s4); border: var(--line);
+  background: var(--bg); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.preview-flash .label { margin-bottom: var(--s2); }
+.pf-text { display: block; }
+.pf-back { display: none; }
+.preview-flash.flipped .pf-front, .preview-flash:focus-visible .pf-front { display: none; }
+.preview-flash.flipped .pf-back, .preview-flash:focus-visible .pf-back { display: block; }
+@media (hover: hover) {
+  .preview-flash:hover .pf-front { display: none; }
+  .preview-flash:hover .pf-back { display: block; }
+}
+.preview .btn-row .btn { flex: 1; }
+.preview-question { font-weight: 500; }
+.preview .option { cursor: default; }
+.preview-topics { display: grid; gap: var(--s4); margin: 0; padding: 0; list-style: none; }
+.pt-head { display: flex; justify-content: space-between; gap: var(--s3); margin-bottom: var(--s2); font-size: 0.95rem; }
+.pt-head .num { font-size: 0.85rem; white-space: nowrap; }
+@media (max-width: 760px) {
+  .preview-grid { grid-template-columns: 1fr; }
 }
