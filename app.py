@@ -450,7 +450,7 @@ def subject_quiz(subject_id: int, n: int = Query(10, ge=1, le=50), subtopic: str
     With ?subtopic=..., only that topic (used by the "Practice" buttons).
     """
     subject = subject_or_404(subject_id, owner)
-    questions = db.subject_questions(subject["name"], owner)
+    questions = db.subject_questions(subject["name"], owner, guest_of(uid, owner))
     if subtopic:
         questions = [q for q in questions if q["subtopic"].casefold() == subtopic.casefold()]
     mastery = {
@@ -461,6 +461,11 @@ def subject_quiz(subject_id: int, n: int = Query(10, ge=1, le=50), subtopic: str
 
 
 # ---------- AI tutor ----------
+
+def guest_of(uid, owner):
+    """The guest id when the request is from a guest (demo content), else None."""
+    return uid if owner is None else None
+
 
 def subject_or_404(subject_id, owner):
     subject = db.get_subject(subject_id, owner=owner)
@@ -526,9 +531,11 @@ def practice(request: Request, subject_id: int, n: int = Query(8, ge=5, le=10),
 
     They are saved as normal questions (marked "practice": true) on the note that
     already has the most questions about that topic, so answers count toward progress.
+    A guest's go only to that guest (extra_mcqs): demo notes never change.
     """
     subject = subject_or_404(subject_id, owner)
-    questions = db.subject_questions(subject["name"], owner)
+    guest = guest_of(uid, owner)
+    questions = db.subject_questions(subject["name"], owner, guest)
     plan = plan_practice(topic_masteries(subject["name"], questions, uid), n)
     if not plan:
         raise HTTPException(400, "This subject has no questions yet. Upload a PDF first.")
@@ -553,9 +560,9 @@ def practice(request: Request, subject_id: int, n: int = Query(8, ge=5, le=10),
 
     added = []
     for note_id, new in by_note.items():
-        start = db.add_mcqs(note_id, new) - len(new)
+        start = (db.add_guest_mcqs(guest, note_id, new) if guest else db.add_mcqs(note_id, new)) - len(new)
         added += [(note_id, start + i) for i in range(len(new))]
-    fresh = {(q["note_id"], q["question_index"]): q for q in db.subject_questions(subject["name"], owner)}
+    fresh = {(q["note_id"], q["question_index"]): q for q in db.subject_questions(subject["name"], owner, guest)}
     return [fresh[key] for key in added]
 
 
@@ -566,9 +573,10 @@ class WhyRequest(BaseModel):
 
 
 @app.post("/why")
-def why(request: Request, body: WhyRequest, owner: str | None = Depends(content_owner)):
+def why(request: Request, body: WhyRequest, uid: str = Depends(current_user),
+        owner: str | None = Depends(content_owner)):
     """Why was my answer wrong? Saved per (question, chosen option)."""
-    note = db.get_note(body.note_id, owner)
+    note = db.get_note(body.note_id, owner, guest_of(uid, owner))
     if note is None:
         raise HTTPException(404, "Note not found.")
     if not 0 <= body.question_index < len(note["mcqs"]):
@@ -578,11 +586,13 @@ def why(request: Request, body: WhyRequest, owner: str | None = Depends(content_
         raise HTTPException(400, "Invalid chosen option.")
     if body.chosen == q["answer"]:
         raise HTTPException(400, "That answer is correct.")
-    saved = db.get_why(body.note_id, body.question_index, body.chosen)
+    shared = body.question_index < note["shared_mcqs"]  # a guest's own question: not in the shared cache
+    saved = shared and db.get_why(body.note_id, body.question_index, body.chosen)
     if saved:
         return {"why": saved, "cached": True}
     text = call_ai("why wrong", why_wrong, q["question"], q["options"], body.chosen, q["answer"], request=request)
-    db.save_why(body.note_id, body.question_index, body.chosen, text)
+    if shared:
+        db.save_why(body.note_id, body.question_index, body.chosen, text)
     return {"why": text, "cached": False}
 
 
@@ -599,7 +609,7 @@ def list_notes(subject: str | None = None, owner: str | None = Depends(content_o
 
 @app.get("/notes/{note_id}")
 def get_note(note_id: int, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
-    note = db.get_note(note_id, owner)
+    note = db.get_note(note_id, owner, guest_of(uid, owner))
     if note is None:
         raise HTTPException(404, "Note not found.")
     note["accuracy"] = db.note_accuracy(note_id, uid)  # None if this user never tried the quiz
@@ -694,7 +704,7 @@ class Attempt(BaseModel):
 
 @app.post("/attempts")
 def record_attempt(attempt: Attempt, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
-    note = db.get_note(attempt.note_id, owner)
+    note = db.get_note(attempt.note_id, owner, guest_of(uid, owner))
     if note is None:
         raise HTTPException(404, "Note not found.")
     if not 0 <= attempt.question_index < len(note["mcqs"]):

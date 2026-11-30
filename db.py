@@ -8,7 +8,8 @@ Content: subjects, notes (with MCQs), cards, explanations, why_wrong. Subjects, 
 an owner (user_id = a signed-in user's id as text); owner NULL = the read-only demo content guests see.
 Content functions take owner=None (demo) and match it with COALESCE(user_id, '') = owner or "".
 Cards and why_wrong belong to their note. ai_cache is keyed by its input, so it is shared safely.
-Per-user progress (user_id = a user's id, a guest's cookie id, or OWNER): attempts, card_state, quota.
+Per-user progress (user_id = a user's id, a guest's cookie id, or OWNER): attempts, card_state, quota,
+extra_mcqs (a guest's own practice MCQs on demo notes).
 """
 import atexit
 import json
@@ -135,6 +136,10 @@ SQLITE_SCHEMA = [
     """CREATE TABLE IF NOT EXISTS card_state (
         user_id TEXT, card_id INTEGER, ease REAL, interval_days INTEGER, repetitions INTEGER,
         due_date TEXT, last_reviewed TEXT, PRIMARY KEY (user_id, card_id))""",
+    # A guest's own "Practice weak topics" MCQs on a demo note (the demo note itself never changes).
+    # They come after the note's own MCQs, so question_index keeps working for attempts.
+    """CREATE TABLE IF NOT EXISTS extra_mcqs (
+        user_id TEXT, note_id INTEGER, mcqs TEXT, PRIMARY KEY (user_id, note_id))""",
     # Daily limit counters. kind: upload, more (generate more), ai (new AI answers), demo (a guest's).
     # (Older databases also have an unused ai_quota table from before the kinds.)
     """CREATE TABLE IF NOT EXISTS quota (
@@ -172,6 +177,10 @@ POSTGRES_SCHEMA = [
         thinking_tokens INTEGER, total_tokens INTEGER, created_at TEXT)""",
     """CREATE TABLE IF NOT EXISTS ai_cache (
         key TEXT PRIMARY KEY, feature TEXT, data TEXT, created_at TEXT)""",
+    # A guest's own "Practice weak topics" MCQs on a demo note (the demo note itself never changes).
+    # They come after the note's own MCQs, so question_index keeps working for attempts.
+    """CREATE TABLE IF NOT EXISTS extra_mcqs (
+        user_id TEXT, note_id BIGINT, mcqs TEXT, PRIMARY KEY (user_id, note_id))""",
     # Daily limit counters. kind: upload, more (generate more), ai (new AI answers), demo (a guest's).
     # (Older databases also have an unused ai_quota table from before the kinds.)
     """CREATE TABLE IF NOT EXISTS quota (
@@ -420,17 +429,34 @@ def list_notes(subject=None, owner=None):
     return rows
 
 
-def get_note(note_id, owner=None):
-    """The owner's note, or None (also when it belongs to someone else)."""
+def get_note(note_id, owner=None, guest=None):
+    """The owner's note, or None (also when it belongs to someone else).
+
+    guest: for a demo note, also this guest's own practice MCQs after the note's ones;
+    note["shared_mcqs"] is how many of the MCQs are the note's own.
+    """
     with connect() as conn:
         row = conn.execute("SELECT * FROM notes WHERE id = ? AND COALESCE(user_id, '') = ?",
                            (note_id, owner or "")).fetchone()
+        extra = guest_mcqs(conn, guest, [note_id]) if row and owner is None else {}
     if row is None:
         return None
     note = dict(row)
     note["notes"] = json.loads(note["notes"])
     note["mcqs"] = json.loads(note["mcqs"])
+    note["shared_mcqs"] = len(note["mcqs"])
+    note["mcqs"] += extra.get(note["id"], [])
     return note
+
+
+def guest_mcqs(conn, guest, note_ids):
+    """{note_id: [this guest's own practice MCQs]} for these demo notes."""
+    if guest is None or not note_ids:
+        return {}
+    marks = ", ".join("?" * len(note_ids))
+    rows = conn.execute(f"SELECT note_id, mcqs FROM extra_mcqs WHERE user_id = ? AND note_id IN ({marks})",
+                        (guest, *note_ids)).fetchall()
+    return {r["note_id"]: json.loads(r["mcqs"]) for r in rows}
 
 
 def subject_notes(subject, owner=None):
@@ -444,16 +470,20 @@ def subject_notes(subject, owner=None):
     return [{**dict(r), "notes": json.loads(r["notes"])} for r in rows]
 
 
-def subject_questions(subject, owner=None):
-    """Every MCQ from every note in the owner's subject, with where it came from."""
+def subject_questions(subject, owner=None, guest=None):
+    """Every MCQ from every note in the owner's subject, with where it came from.
+
+    guest: in a demo subject, this guest's own practice MCQs are included too (see get_note).
+    """
     with connect() as conn:
         rows = conn.execute(
             "SELECT id, topic, mcqs FROM notes WHERE COALESCE(user_id, '') = ? AND LOWER(subject) = LOWER(?) ORDER BY id",
             (owner or "", subject),
         ).fetchall()
+        extra = guest_mcqs(conn, guest, [r["id"] for r in rows]) if owner is None else {}
     questions = []
     for row in rows:
-        for i, q in enumerate(json.loads(row["mcqs"])):
+        for i, q in enumerate(json.loads(row["mcqs"]) + extra.get(row["id"], [])):
             questions.append({
                 **q,
                 "note_id": row["id"],
@@ -474,6 +504,22 @@ def add_mcqs(note_id, new_mcqs):
             (json.dumps(mcqs, ensure_ascii=False), note_id),
         )
         return len(mcqs)
+
+
+def add_guest_mcqs(guest, note_id, new_mcqs):
+    """Save a guest's own practice MCQs for a demo note (the note is not changed).
+
+    Returns the note's MCQ count as this guest sees it (note + own), like add_mcqs.
+    """
+    with connect() as conn:
+        base = len(json.loads(conn.execute("SELECT mcqs FROM notes WHERE id = ?", (note_id,)).fetchone()["mcqs"]))
+        mcqs = guest_mcqs(conn, guest, [note_id]).get(note_id, []) + list(new_mcqs)
+        conn.execute(
+            """INSERT INTO extra_mcqs (user_id, note_id, mcqs) VALUES (?, ?, ?)
+               ON CONFLICT (user_id, note_id) DO UPDATE SET mcqs = excluded.mcqs""",
+            (guest, note_id, json.dumps(mcqs, ensure_ascii=False)),
+        )
+        return base + len(mcqs)
 
 
 def set_source_text(note_id, text):
@@ -511,6 +557,7 @@ def delete_note(note_id):
         conn.execute("DELETE FROM card_state WHERE card_id IN (SELECT id FROM cards WHERE note_id = ?)", (note_id,))
         conn.execute("DELETE FROM cards WHERE note_id = ?", (note_id,))
         conn.execute("DELETE FROM why_wrong WHERE note_id = ?", (note_id,))
+        conn.execute("DELETE FROM extra_mcqs WHERE note_id = ?", (note_id,))
         conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
         return dict(row)
 
@@ -836,9 +883,16 @@ def login_user(google_sub, email, name):
 
 
 def move_progress(from_user, to_user):
-    """Give from_user's quiz answers and card schedules to to_user (a guest who just signed in)."""
+    """Give from_user's quiz answers, card schedules and own practice MCQs to to_user (a guest who just
+    signed in). The practice MCQs join the user's copy of the demo note on "Load demo subjects"."""
     with connect() as conn:
         conn.execute("UPDATE attempts SET user_id = ? WHERE user_id = ?", (to_user, from_user))
+        conn.execute(
+            """INSERT INTO extra_mcqs (user_id, note_id, mcqs) SELECT ?, note_id, mcqs FROM extra_mcqs
+               WHERE user_id = ? ON CONFLICT DO NOTHING""",
+            (to_user, from_user),
+        )
+        conn.execute("DELETE FROM extra_mcqs WHERE user_id = ?", (from_user,))
         conn.execute(
             """INSERT INTO card_state (user_id, card_id, ease, interval_days, repetitions, due_date, last_reviewed)
                SELECT ?, card_id, ease, interval_days, repetitions, due_date, last_reviewed
@@ -874,6 +928,12 @@ def copy_demo(owner):
                 )
                 conn.execute("UPDATE attempts SET note_id = ? WHERE user_id = ? AND note_id = ?",
                              (new_note, owner, note["id"]))
+                own = guest_mcqs(conn, owner, [note["id"]]).get(note["id"])
+                if own:  # their practice MCQs from guest days: after the note's own, so indexes stay valid
+                    mcqs = json.loads(conn.execute("SELECT mcqs FROM notes WHERE id = ?", (new_note,)).fetchone()["mcqs"])
+                    conn.execute("UPDATE notes SET mcqs = ? WHERE id = ?",
+                                 (json.dumps(mcqs + own, ensure_ascii=False), new_note))
+                    conn.execute("DELETE FROM extra_mcqs WHERE user_id = ? AND note_id = ?", (owner, note["id"]))
                 for card in conn.execute("SELECT id FROM cards WHERE note_id = ? ORDER BY id", (note["id"],)).fetchall():
                     new_card = conn.insert(
                         """INSERT INTO cards (note_id, front, back, subtopic, subject, due_date)
@@ -898,7 +958,7 @@ def delete_user(user_id):
         conn.execute(f"DELETE FROM attempts WHERE user_id = ? OR note_id IN ({theirs})", (user_id, user_id))
         conn.execute(f"DELETE FROM why_wrong WHERE note_id IN ({theirs})", (user_id,))
         conn.execute(f"DELETE FROM cards WHERE note_id IN ({theirs})", (user_id,))
-        for table in ("notes", "subjects", "explanations", "quota"):
+        for table in ("notes", "subjects", "explanations", "quota", "extra_mcqs"):
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (int(user_id),))
     return [p for p in paths if p]
