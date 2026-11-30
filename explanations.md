@@ -590,6 +590,7 @@ and the smaller text for generate more. Cached repeats of generate, explain and 
 - Demo editing: `content_owner` returns None (the demo) when the admin sends `X-Demo: 1`; others get 403. The frontend sends it on `#/demo/...` pages.
 - `db.move_subject` changes `user_id` on the subject, its notes and explanations; attempts and cards point at note ids, so progress stays.
 - Stats (`progress`, `last_score`, subject attempts) only count answers on notes of the owner being viewed, so unloaded demo notes don't show up.
+- Landing: `/me` reports `demo_mode` (httpOnly `lapse_mode` cookie, set by `GET /demo`, cleared on sign-out). The router shows the landing on Home for guests without it.
 
 ## 54. No disk writes in production
 - With Postgres, `/generate` keeps the PDF in memory: Gemini gets the bytes, the database gets the text. Nothing goes to `uploads/`.
