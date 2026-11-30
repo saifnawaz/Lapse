@@ -602,3 +602,31 @@ body.landing-page main { display: flex; flex-direction: column; justify-content:
 /* Flex rows and grid columns grow to their widest content; min-width: 0 lets them shrink, so wide math scrolls inside. */
 :where(.split, .notes li, .key-points li, .option, .m-answer, .m-yours) > * { min-width: 0; }
 .math-raw { color: var(--grey-3); } /* a formula KaTeX couldn't parse: raw text in mono (.ic) */
+
+/* ================= AI loader ================= */
+body.ai-busy { cursor: progress; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.loader { display: grid; gap: var(--s2); margin-top: var(--s3); }
+.loader-row { display: flex; align-items: center; gap: var(--s3); }
+.loader-logo { display: grid; grid-template-columns: repeat(3, 8px); grid-auto-rows: 8px; gap: 2px; flex: none; }
+.loader-logo i { background: var(--ink); animation: loader-square 1.8s steps(1, end) infinite;
+  animation-delay: calc(var(--k) * 0.2s - 1.8s); } /* one square after another, around the mark */
+@keyframes loader-square { 0% { background: var(--ink); } 50% { background: var(--grey-1); } }
+.loader-word { font-weight: 500; color: var(--ink); }
+.loader-time { margin-left: auto; font-size: 0.85rem; color: var(--grey-3); }
+.loader-slow { font-size: 0.85rem; color: var(--grey-3); }
+.loader.small { margin-top: var(--s2); }
+.loader.small .loader-logo { grid-template-columns: repeat(3, 5px); grid-auto-rows: 5px; gap: 1px; }
+.loader.small .loader-word { font-size: 0.9rem; }
+.loader.small .loader-time { margin-left: 0; }
+.stages { margin-top: var(--s2); font-size: 0.85rem; color: var(--grey-3); }
+.stages .ok { color: var(--ink); }
+.stages .fail { color: var(--red); }
+.fill-panel { max-width: 32rem; margin: var(--s5) 0 var(--s4); padding: var(--s4) var(--s5); border: var(--line); background: var(--paper); }
+.fill-panel .loader { margin-top: 0; }
+.fill-error { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin-top: var(--s3); font-size: 0.85rem; }
+@media (prefers-reduced-motion: reduce) {
+  .loader-logo i { animation: none; }
+  .loader-word { display: none; } /* timer and stage text only */
+  .loader.small .loader-time, .loader-time { margin-left: 0; }
+}

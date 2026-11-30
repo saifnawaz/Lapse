@@ -109,6 +109,129 @@ function limitNote(kind, name) {
   return text ? el("p", { class: "muted num limit-note" }, text) : null;
 }
 
+// ---------- Loader while an AI request runs ----------
+// The 3x3 pixel mark (its squares toggle in a sequence, CSS only), a word that changes every 2 s,
+// an elapsed timer, and a calm line after 45 s. The body gets cursor: progress meanwhile.
+// With prefers-reduced-motion the CSS hides the word and stops the squares: timer and stage text stay.
+
+const LOADER_WORDS = ["Reading", "Skimming", "Highlighting", "Underlining", "Cramming", "Annotating",
+  "Cross-checking", "Summarising", "Quizzing", "Revising"];
+const SNAKE = [0, 1, 2, 5, 4, 3, 6, 7, 8]; // square index -> its place in the sequence
+let aiRunning = 0;
+
+// Returns { node, done() }. Put node where it should show; call done() when the request ends.
+function startLoader({ small = false } = {}) {
+  aiRunning++;
+  document.body.classList.add("ai-busy");
+  const started = Date.now();
+  const word = el("span", { class: "loader-word" }, LOADER_WORDS[0]);
+  const time = el("span", { class: "loader-time num" }, "0:00");
+  const slow = el("p", { class: "loader-slow", hidden: true }, "Taking longer than usual. Gemini is busy, still trying.");
+  const node = el("div", { class: `loader${small ? " small" : ""}` },
+    el("div", { class: "loader-row", "aria-hidden": "true" },
+      el("span", { class: "loader-logo" }, SNAKE.map((k) => el("i", { style: `--k: ${k}` }))),
+      word, time),
+    el("div", { role: "status" }, el("span", { class: "visually-hidden" }, "Working"), slow));
+  const tick = setInterval(() => {
+    const secs = Math.floor((Date.now() - started) / 1000);
+    time.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    word.textContent = LOADER_WORDS[Math.floor(secs / 2) % LOADER_WORDS.length];
+    slow.hidden = secs < 45;
+  }, 1000);
+  let ended = false;
+  return {
+    node,
+    done() {
+      if (ended) return;
+      ended = true;
+      clearInterval(tick);
+      node.remove();
+      if (--aiRunning === 0) document.body.classList.remove("ai-busy");
+    },
+  };
+}
+
+// Run one AI request with a small loader in `slot`; the loader goes away whatever happens.
+async function withLoader(slot, request) {
+  const loader = startLoader({ small: true });
+  slot.className = "status";
+  setChildren(slot, loader.node);
+  try {
+    return await request();
+  } finally {
+    loader.done();
+  }
+}
+
+// ---------- First generation: notes first, then MCQs and flashcards as two parallel steps ----------
+// The state lives here (not in the page), so it survives switching tabs; a failed step gets "Retry".
+
+const FILL_STEPS = [["mcqs", "MCQs", "quiz"], ["flashcards", "Flashcards", "flashcards"]];
+const fills = new Map(); // note id -> { steps: { mcqs, flashcards: "run" | "ok" | "fail" }, errors, loader }
+
+function fillNote(nid, loader) {
+  fills.set(nid, { steps: { mcqs: "run", flashcards: "run" }, errors: {}, loader });
+  FILL_STEPS.forEach(([key]) => runStep(nid, key));
+}
+
+async function runStep(nid, key) {
+  const fill = fills.get(nid);
+  fill.steps[key] = "run";
+  fill.loader ??= startLoader();
+  showFill(nid);
+  lockActions(nid, true);
+  try {
+    await api(`/notes/${nid}/${key}`, { method: "POST" });
+    fill.steps[key] = "ok";
+  } catch (err) {
+    fill.steps[key] = "fail";
+    fill.errors[key] = err.message;
+  }
+  if (!Object.values(fill.steps).includes("run")) {
+    fill.loader.done();
+    fill.loader = null;
+    lockActions(nid, false);
+  }
+  // Redraw the note's page when it shows what just arrived (its Notes tab, or that step's own tab);
+  // never in the middle of a quiz or revision.
+  const tab = FILL_STEPS.find(([k]) => k === key)[2];
+  const here = location.hash.match(/\/pdf\/(\d+)(?:\/(\w+))?$/);
+  if (here && Number(here[1]) === nid && [undefined, "notes", tab].includes(here[2])) route();
+  else showFill(nid);
+}
+
+// "Notes ✓ · MCQs … · Flashcards …", the loader while a step runs, and Retry for a failed step.
+function fillPanel(nid) {
+  const fill = fills.get(nid);
+  const mark = { run: "…", ok: "✓", fail: "failed" };
+  const stages = [el("span", { class: "stage ok" }, "Notes ✓"),
+    FILL_STEPS.map(([key, name]) => [" · ", el("span", { class: `stage ${fill.steps[key]}` }, `${name} ${mark[fill.steps[key]]}`)])];
+  const failed = FILL_STEPS.filter(([key]) => fill.steps[key] === "fail");
+  return el("div", { class: "fill-panel", id: `fill-${nid}` },
+    fill.loader ? fill.loader.node : null,
+    el("p", { class: "stages num" }, stages),
+    failed.map(([key, name]) => el("p", { class: "fill-error" },
+      el("span", { class: "error" }, `${name}: ${fill.errors[key]}`),
+      btn("secondary", "Retry", { small: true, onclick: () => runStep(nid, key) }, "refresh"))));
+}
+
+// fillPanel for a fill that may already be gone from `fills` (the last, all-done showing).
+function fillPanelFor(nid, fill) {
+  fills.set(nid, fill);
+  const panel = fillPanel(nid);
+  if (Object.values(fill.steps).every((v) => v === "ok")) fills.delete(nid);
+  return panel;
+}
+
+// "More MCQs", "More flashcards" and "Delete PDF" wait while a step of this note runs (e.g. after Retry).
+function lockActions(nid, locked) {
+  if (document.getElementById(`fill-${nid}`)) document.querySelectorAll(".pdf-actions button").forEach((b) => (b.disabled = locked));
+}
+
+function showFill(nid) {
+  document.getElementById(`fill-${nid}`)?.replaceWith(fillPanel(nid));
+}
+
 function postJson(path, body) {
   return api(path, {
     method: "POST",
@@ -533,10 +656,8 @@ function renderOverview(body, s) {
   // Gemini writes new questions for the weakest topics; answers count toward progress.
   practiceButton.addEventListener("click", async () => {
     practiceButton.disabled = true;
-    status.className = "status";
-    status.textContent = "Writing new questions for your weak topics. This can take a minute.";
     try {
-      const questions = await api(`/subjects/${s.id}/practice`, { method: "POST" });
+      const questions = await withLoader(status, () => api(`/subjects/${s.id}/practice`, { method: "POST" }));
       runQuiz(body, questions, { title: "Practice: weak topics", backHref: `${S()}/${s.id}` });
     } catch (err) {
       status.className = "status error";
@@ -574,11 +695,9 @@ async function renderExplain(body, s, topic) {
 
   async function load(regenerate) {
     regen.disabled = true;
-    status.className = "status";
-    status.textContent = regenerate ? "Writing a new explanation." : "Writing an explanation. This takes a few seconds.";
     try {
       const path = `/subjects/${s.id}/topics/${encodeURIComponent(topic)}/explain`;
-      const e = await api(regenerate ? `${path}?regenerate=true` : path, { method: "POST" });
+      const e = await withLoader(status, () => api(regenerate ? `${path}?regenerate=true` : path, { method: "POST" }));
       status.textContent = "";
       setChildren(content, 
         el("div", { class: "explain-text" }, e.explanation.map((text) => el("p", {}, rich(text)))),
@@ -654,6 +773,7 @@ function uploadForm(s) {
   }
 
   const form = el("form", { class: "upload-form" }, file, button);
+  let loader = null;
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const size = file.files[0] ? file.files[0].size / (1024 * 1024) : 0;
@@ -663,14 +783,21 @@ function uploadForm(s) {
       return;
     }
     button.disabled = true;
+    loader = startLoader();
     status.className = "status";
-    status.textContent = "Reading the PDF and writing notes. This can take a minute.";
+    setChildren(status, loader.node, el("p", { class: "stages num" }, "Notes … · MCQs … · Flashcards …"));
     try {
       const note = await send(false);
       await loadMe(); // remaining uploads
-      if (note) location.hash = `${S()}/${s.id}/pdf/${note.id}`;
-      else status.textContent = "";
+      if (note) {
+        fillNote(note.id, loader); // MCQs and flashcards start now; the same loader keeps its timer
+        location.hash = `${S()}/${s.id}/pdf/${note.id}`; // the notes are there already
+      } else {
+        loader.done();
+        status.textContent = "";
+      }
     } catch (err) {
+      loader.done();
       status.className = "status error";
       // A network failure (server down) gives a TypeError with a vague message.
       status.textContent = err instanceof TypeError ? "Could not reach the server." : err.message;
@@ -831,10 +958,9 @@ function whyButton(q, chosen) {
   button.addEventListener("click", async () => {
     button.disabled = true;
     text.hidden = false;
-    text.className = "m-why";
-    text.textContent = "Working it out...";
     try {
-      const r = await postJson("/why", { note_id: q.note_id, question_index: q.question_index, chosen });
+      const r = await withLoader(text, () => postJson("/why", { note_id: q.note_id, question_index: q.question_index, chosen }));
+      text.className = "m-why";
       setChildren(text, ...rich(r.why));
       button.hidden = true;
     } catch (err) {
@@ -1049,14 +1175,16 @@ async function showPdf(sid, nid, tab) {
   const buttons = [];
 
   // "Generate more" buttons: show progress, then redraw the page with the result.
+  // While the MCQ/flashcard steps of a fresh upload run, the buttons wait for them.
+  const fill = fills.get(nid);
+  const filling = Boolean(fill) && Object.values(fill.steps).includes("run");
+
   function generateButton(text, path, describe) {
-    const button = btn("secondary", text, { small: true }, "plus");
+    const button = btn("secondary", text, { small: true, disabled: filling }, "plus");
     button.addEventListener("click", async () => {
       buttons.forEach((b) => (b.disabled = true));
-      status.className = "status";
-      status.textContent = "Writing new ones from the PDF. This can take a minute.";
       try {
-        flashMessage = describe(await api(path, { method: "POST" }));
+        flashMessage = describe(await withLoader(status, () => api(path, { method: "POST" })));
         await loadMe(); // remaining "Generate more" runs
         await route();
       } catch (err) {
@@ -1069,7 +1197,7 @@ async function showPdf(sid, nid, tab) {
     return button;
   }
 
-  const deleteButton = btn("secondary", "Delete PDF", { small: true }, "trash");
+  const deleteButton = btn("secondary", "Delete PDF", { small: true, disabled: filling }, "trash");
   deleteButton.addEventListener("click", async () => {
     if (!confirm("Delete this PDF? Its notes, quiz history and flashcards will also be deleted.")) return;
     try {
@@ -1081,6 +1209,8 @@ async function showPdf(sid, nid, tab) {
     }
   });
   buttons.push(deleteButton);
+
+  if (fill && Object.values(fill.steps).every((v) => v === "ok")) fills.delete(nid); // shown one last time below
 
   const acc = note.accuracy;
   const body = el("div", { class: "tab-body" });
@@ -1096,6 +1226,7 @@ async function showPdf(sid, nid, tab) {
           stat(acc ? `${acc.accuracy}%` : "–", "Score"),
           stat(note.mcqs.length, "MCQs"),
           stat(note.card_count, "Cards"))),
+      fill ? fillPanelFor(nid, fill) : null,
       signedIn() ? el("div", { class: "pdf-actions" },
         el("div", { class: "btn-row" },
           generateButton("More MCQs", `/notes/${nid}/mcqs`, (r) =>
@@ -1207,13 +1338,14 @@ async function showUsage() {
         ? el("div", { class: "table-wrap" }, el("table", { class: "usage" },
             el("thead", {}, el("tr", {},
               ["Feature", "Share", "Calls today", "Tokens today", "Calls", "Tokens", "Avg / call",
-                "Avg prompt", "Avg output", "Avg thinking"].map((h) => el("th", {}, h)))),
+                "Avg prompt", "Avg output", "Avg thinking", "Avg seconds"].map((h) => el("th", {}, h)))),
             el("tbody", {}, rows.map((r) => el("tr", {},
               el("td", {}, r.feature),
               el("td", { class: "share" }, el("div", { class: "share-track" },
                 el("div", { style: `width: ${total ? (100 * r.tokens) / total : 0}%` }))),
               [r.calls_today, r.tokens_today, r.calls, r.tokens, r.avg_total,
-                r.avg_prompt, r.avg_output, r.avg_thinking].map((v) => el("td", { class: "num" }, n(v))))))))
+                r.avg_prompt, r.avg_output, r.avg_thinking].map((v) => el("td", { class: "num" }, n(v))),
+              el("td", { class: "num" }, r.avg_seconds == null ? "–" : `${r.avg_seconds} s`))))))
         : el("p", { class: "muted" }, "No Gemini calls yet."),
       el("p", { class: "muted spaced" }, "Every call counts, including retries. Answers served from the cache use no tokens.")),
   );
