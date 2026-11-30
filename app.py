@@ -4,6 +4,7 @@ Run with:  uvicorn app:app --reload
 """
 import contextvars
 import hashlib
+import io
 import math
 import logging
 import os
@@ -17,6 +18,8 @@ from authlib.integrations.starlette_client import OAuth, OAuthError
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pillow_heif import register_heif_opener
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -26,11 +29,14 @@ import study_ai
 from context import least_covered, related_context
 from quiz import pick_questions, plan_practice
 from study_ai import (
-    GenerationError, explain_topic, extract_text, generate, generate_flashcards, generate_mcqs,
+    GenerationError, explain_topic, extract_text, generate, generate_flashcards, generate_from_photos, generate_mcqs,
     generate_practice, make_client, read_pdf, text_for_first_generate, why_wrong,
 )
 
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4"))  # Vercel accepts request bodies up to 4.5 MB
+MAX_PHOTOS = 10  # one photo upload = one note
+PHOTO_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}  # HEIC/HEIF becomes JPEG
+register_heif_opener()  # lets Pillow open iPhone photos (HEIC)
 UPLOAD_DIR = Path("uploads")  # saved PDFs (local only), named by their SHA-256 hash
 MORE_TEXT_CHARS = 9000  # "Generate more" sends at most this much PDF text (about 3k tokens)
 GENERIC_ERROR = "Something went wrong while talking to the AI. Please try again."
@@ -359,13 +365,9 @@ def generate_notes(
     # Same bytes = same hash, so this finds the same PDF even if it was renamed.
     pdf_hash = hashlib.sha256(content).hexdigest()
     subject = db.canonical_subject(subject, owner)
-    if subject and not force:
-        existing = db.find_note_by_hash(subject, pdf_hash, owner)
-        if existing:
-            return JSONResponse(status_code=409, content={
-                "detail": f'This PDF is already in {subject} as "{existing["topic"]}".',
-                "duplicate_of": existing["id"],
-            })
+    duplicate = None if force else already_uploaded(subject, pdf_hash, owner, "This PDF")
+    if duplicate:
+        return duplicate
 
     # Locally, keep the PDF (named by its hash) so we can make more questions from it later.
     pdf_path = None
@@ -398,6 +400,71 @@ def generate_notes(
 
     # Notes only, so the page opens quickly; the page then calls /notes/{id}/mcqs and /flashcards.
     note_id = db.save_note({**data, "mcqs": [], "flashcards": []}, owner)
+    count_use(request, "upload")
+    return public_note(db.get_note(note_id, owner))
+
+
+def already_uploaded(subject, upload_hash, owner, what):
+    """A 409 answer if the same file(s) are already a note in this subject (the page asks first), else None."""
+    existing = subject and db.find_note_by_hash(subject, upload_hash, owner)
+    if not existing:
+        return None
+    return JSONResponse(status_code=409, content={
+        "detail": f'{what} {"is" if what == "This PDF" else "are"} already in {subject} as "{existing["topic"]}".',
+        "duplicate_of": existing["id"],
+    })
+
+
+def read_photo(content):
+    """(bytes, mime type) that Gemini reads. The type comes from the bytes, not the file name;
+    HEIC/HEIF is converted to JPEG. Anything else is a 400."""
+    try:
+        image = Image.open(io.BytesIO(content))
+        kind = image.format
+        if kind == "HEIF":
+            out = io.BytesIO()
+            image.convert("RGB").save(out, "JPEG", quality=85)
+            return out.getvalue(), "image/jpeg"
+    except Exception:  # not an image, or too big to open safely
+        kind = None
+    if kind not in PHOTO_TYPES:
+        raise HTTPException(400, "Photos must be JPG, PNG, WEBP or HEIC.")
+    return content, PHOTO_TYPES[kind]
+
+
+@app.post("/generate/photos", dependencies=[Depends(require_login)])
+def generate_notes_from_photos(
+    request: Request,
+    photos: list[UploadFile] = File(...),  # in the order chosen; all of them make ONE note
+    subject: str = Form(""),
+    force: bool = Form(False),
+    owner: str | None = Depends(content_owner),
+):
+    """Like /generate, from 1-10 photos (handwritten notes, a whiteboard, textbook pages).
+    Nothing is stored on disk: only the text and the Gemini file ids. Counts as one upload."""
+    check_quota(request, "upload")
+    if not 1 <= len(photos) <= MAX_PHOTOS:
+        raise HTTPException(400, f"Choose 1 to {MAX_PHOTOS} photos.")
+    contents = [p.file.read() for p in photos]
+    if not all(contents):
+        raise HTTPException(400, "One of the photos is empty.")
+    total = sum(len(c) for c in contents)
+    if total > MAX_UPLOAD_MB * 1024 * 1024:
+        size = -(-total * 10 // (1024 * 1024)) / 10
+        raise HTTPException(413, f"These photos are {size:.1f} MB together. The limit is {MAX_UPLOAD_MB} MB.")
+    images = [read_photo(c) for c in contents]
+    photos_hash = hashlib.sha256(b"".join(hashlib.sha256(c).digest() for c, _ in images)).hexdigest()
+    subject = db.canonical_subject(subject, owner)
+    duplicate = None if force else already_uploaded(subject, photos_hash, owner, "These photos")
+    if duplicate:
+        return duplicate
+
+    data = call_ai("generate photos", generate_from_photos, images)
+    if subject:
+        data["subject"] = subject
+    n = len(images)
+    note_id = db.save_note({**data, "mcqs": [], "flashcards": [], "filename": f"From {n} photo{'s' if n > 1 else ''}",
+                            "pdf_hash": photos_hash, "source_text": ""}, owner)
     count_use(request, "upload")
     return public_note(db.get_note(note_id, owner))
 

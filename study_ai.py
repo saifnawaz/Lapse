@@ -85,6 +85,14 @@ PROMPT = f"""You are a study assistant for a university student. From the study 
 Simple English, keep formulas. The notes cover the key definitions, formulas and ideas.
 {MATH}"""
 
+# Photos of handwritten notes, a whiteboard or textbook pages: the same notes, read with care.
+PHOTO_PROMPT = PROMPT + """
+The material is photos (handwritten notes, a whiteboard or textbook pages), in this order.
+Read handwriting carefully. Ignore page edges, shadows and doodles. Write [unclear] for anything you
+can't read; never guess. If the photos have almost no readable study content, return "notes": []."""
+UNREADABLE_PHOTOS = "Couldn't read enough from these photos. Try better light or a closer shot."
+MIN_READABLE_NOTES = 2  # fewer readable bullets than this: the photos were too hard to read
+
 FLASHCARD_PROMPT = """{source}
 Return JSON {{"flashcards": [8-10 NEW card]}}, card = """ + lit(CARD) + """
 Cover key definitions, formulas and ideas; keep formulas. """ + lit(MATH) + """ Don't repeat or rephrase these:
@@ -384,7 +392,7 @@ def from_cache(feature, request, validate):
     return data
 
 
-def upload_file(client, file_path, content=None):
+def upload_file(client, file_path, content=None, mime_type="application/pdf"):
     """Upload a file to Gemini: the given bytes if we have them, else read file_path."""
     if before_call is not None:
         before_call("upload")
@@ -396,7 +404,7 @@ def upload_file(client, file_path, content=None):
         print(f"Uploading {file_path.name} ({len(content)} bytes)...")
         return client.files.upload(
             file=io.BytesIO(content),
-            config=types.UploadFileConfig(mime_type="application/pdf", display_name=file_path.name),
+            config=types.UploadFileConfig(mime_type=mime_type, display_name=file_path.name),
         )
     except errors.ClientError as e:
         print(f"  Upload failed: {describe(e)}")
@@ -501,6 +509,34 @@ def generate(client, file_path, content=None, text=""):
     return {**data, "gemini_file": file_uri(uploaded)}
 
 
+def generate_from_photos(client, images):
+    """Notes from photos. images: [(bytes, mime_type)] in the order chosen, all for ONE note.
+
+    Each photo is uploaded to Gemini; "gemini_file" keeps them (JSON) for the MCQ and flashcard steps.
+    Raises GenerationError(UNREADABLE_PHOTOS) when too little could be read.
+    """
+    digest = hashlib.sha256(b"".join(hashlib.sha256(content).digest() for content, _ in images)).hexdigest()
+    request = f"photos:{digest}\n{PHOTO_PROMPT}"  # same photos in the same order = same answer
+    data = from_cache("generate", request, validate_notes)
+    if data is None:
+        uploaded = [upload_file(client, f"photo-{i}.{mime.split('/')[1]}", content, mime)
+                    for i, (content, mime) in enumerate(images, 1)]
+        data = cached_ask(client, uploaded + [PHOTO_PROMPT], validate_notes, "generate", request, fresh=True)
+        data = {**data, "gemini_file": json.dumps(
+            [{"uri": file_uri(f), "mime_type": mime} for f, (_, mime) in zip(uploaded, images)])}
+    readable = [n for n in data["notes"] if len(str(n).replace("[unclear]", "").strip()) >= 10]
+    if len(readable) < MIN_READABLE_NOTES:
+        raise GenerationError(UNREADABLE_PHOTOS)
+    return data
+
+
+def file_parts(gemini_file):
+    """Parts for files already uploaded to Gemini: a PDF's URI, or photos as JSON [{"uri", "mime_type"}]."""
+    files = (json.loads(gemini_file) if gemini_file.startswith("[")
+             else [{"uri": gemini_file, "mime_type": "application/pdf"}])
+    return [types.Part.from_uri(file_uri=f["uri"], mime_type=f["mime_type"]) for f in files]
+
+
 def file_uri(uploaded):
     """The uploaded file's URI: the MCQ and flashcard steps attach it instead of uploading again.
     Gemini keeps uploaded files for about 48 hours."""
@@ -525,7 +561,7 @@ def only_new(items, existing, key):
 
 
 def ask_more(client, template, validate, feature, subject, topic, notes, existing, pdf_path, text, gemini_file=None):
-    """Ask for more items: from the PDF already uploaded to Gemini (gemini_file, for PDFs sent as a file),
+    """Ask for more items: from the PDF or photos already uploaded to Gemini (gemini_file),
     else the PDF's saved text, else the PDF file uploaded again, else the notes."""
     about = f'"{topic or "untitled"}" ({subject or "unknown subject"})'
 
@@ -540,7 +576,7 @@ def ask_more(client, template, validate, feature, subject, topic, notes, existin
     attached = f"Use the attached study material on {about}."
     if gemini_file:
         try:
-            return ask_with(attached, [types.Part.from_uri(file_uri=gemini_file, mime_type="application/pdf")])
+            return ask_with(attached, file_parts(gemini_file))
         except FileError:
             print("  The PDF uploaded earlier is gone from Gemini; using the text, the file or the notes.")
     if text:
