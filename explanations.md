@@ -587,6 +587,8 @@ and the smaller text for generate more. Cached repeats of generate, explain and 
 - Admin = signed-in user whose verified Google email equals `ADMIN_EMAIL`; no limits.
 - `quota(user_id, day, kind, n)`: `upload` and `more` count successful actions; `ai`/`demo` count real Gemini calls via `study_ai.before_call` (cached answers are free).
 - Over a limit, `QuotaExceeded` becomes a 429 with what's left and when it resets (midnight UTC).
+- Demo editing: `content_owner` returns None (the demo) when the admin sends `X-Demo: 1`; others get 403. The frontend sends it on `#/demo/...` pages.
+- Stats (`progress`, `last_score`, subject attempts) only count answers on notes of the owner being viewed, so unloaded demo notes don't show up.
 
 ## 54. No disk writes in production
 - With Postgres, `/generate` keeps the PDF in memory: Gemini gets the bytes, the database gets the text. Nothing goes to `uploads/`.

@@ -65,7 +65,10 @@ See `explanations.md` for how everything works.
 - **Signed-in users** (Sign in with Google, header) get their own subjects. A new account starts empty,
   with **Load demo subjects** to copy the demo into it. On the first sign-in the guest's progress moves
   to the account. Every query is filtered by owner: someone else's subject, PDF or card is "not found" (404).
-- **The admin** is the signed-in user whose email equals `ADMIN_EMAIL`: same as a user, but no daily limits.
+- **The admin** is the signed-in user whose email equals `ADMIN_EMAIL`: no daily limits, an **Admin** badge
+  in the header, and a **Demo subjects (public)** section on Home. Those pages (`#/demo/s/...`) send
+  `X-Demo: 1`, so upload, generate more, rename and delete work on the demo; anyone else sending it gets 403.
+- The Today box, Progress and weakest topic count only answers on subjects you can see (guests: the demo).
 - **Settings** (click your name): email, today's usage, and **Delete my account and data**.
 
 Daily limits per user (UTC day; defaults, change them with the env vars below): 5 uploads (max 4 MB),
