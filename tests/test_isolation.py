@@ -240,3 +240,58 @@ def test_normal_user_cannot_edit_demo(admin_and_user):
     with TestClient(app_module.app) as guest:
         assert guest.get("/subjects", headers=DEMO).status_code == 403
     assert len(db.get_note(demo)["mcqs"]) == 1 and db.subject_names() == ["Math"]
+
+
+# ---------- the admin creates demo subjects and moves subjects in and out of the demo ----------
+
+def test_admin_creates_demo_subject(admin_and_user):
+    admin, user, _, _ = admin_and_user
+    r = admin.post("/subjects", json={"name": "Chemistry"}, headers=DEMO)
+    assert r.status_code == 200
+    assert db.subject_names() == ["Chemistry"]  # demo
+    assert admin.get("/subjects").json() == []
+    assert user.post("/subjects", json={"name": "Biology"}, headers=DEMO).status_code == 403
+    assert db.subject_names() == ["Chemistry"]
+
+
+def test_admin_moves_subject_to_demo_and_back(admin_and_user):
+    admin, user, ua, _ = admin_and_user
+    nid = math_note(ua)
+    admin.post("/attempts", json={"note_id": nid, "question_index": 0, "chosen": 0})
+    sid = admin.get("/subjects").json()[0]["id"]
+
+    r = admin.post(f"/subjects/{sid}/move")  # own -> demo
+    assert r.status_code == 200 and r.json()["id"] == sid
+    assert admin.get("/subjects").json() == []
+    assert db.get_note(nid) is not None and db.get_note(nid, ua) is None
+    with TestClient(app_module.app) as guest:
+        [math] = guest.get("/subjects").json()
+        assert math["id"] == sid and math["pdf_count"] == 1
+        assert guest.get(f"/notes/{nid}").status_code == 200
+
+    assert admin.post(f"/subjects/{sid}/move", headers=DEMO).status_code == 200  # demo -> own
+    [math] = admin.get("/subjects").json()
+    assert math["id"] == sid and math["attempts"] == 1  # progress kept
+    assert db.get_note(nid, ua) is not None and db.subject_names() == []
+
+
+def test_move_refuses_name_clash(admin_and_user):
+    admin, _, ua, _ = admin_and_user
+    math_note(ua)
+    db.create_subject("math")  # a demo subject with the same name
+    sid = admin.get("/subjects").json()[0]["id"]
+    r = admin.post(f"/subjects/{sid}/move")
+    assert r.status_code == 409 and "Rename one first" in r.json()["detail"]
+    assert len(admin.get("/subjects").json()) == 1
+
+
+def test_only_admin_can_move(admin_and_user):
+    _, user, _, ub = admin_and_user
+    math_note(ub)
+    sid = user.get("/subjects").json()[0]["id"]
+    assert user.post(f"/subjects/{sid}/move").status_code == 403
+    demo_sid = db.create_subject("Physics")
+    assert user.post(f"/subjects/{demo_sid}/move", headers=DEMO).status_code == 403
+    with TestClient(app_module.app) as guest:
+        assert guest.post(f"/subjects/{demo_sid}/move").status_code == 403
+    assert db.subject_names() == ["Physics"] and len(user.get("/subjects").json()) == 1

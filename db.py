@@ -908,6 +908,22 @@ def move_progress(from_user, to_user):
         conn.execute("DELETE FROM card_state WHERE user_id = ?", (from_user,))
 
 
+def move_subject(name, from_owner, to_owner):
+    """Give one subject (with its notes and explanations) to another owner (None = the demo).
+
+    Returns False, changing nothing, if the new owner already has a subject with that name.
+    """
+    with connect() as conn:
+        taken = conn.execute("SELECT 1 FROM subjects WHERE COALESCE(user_id, '') = ? AND LOWER(name) = LOWER(?)",
+                             (to_owner or "", name)).fetchone()
+        if taken:
+            return False
+        for table, column in (("subjects", "name"), ("notes", "subject"), ("explanations", "subject")):
+            conn.execute(f"UPDATE {table} SET user_id = ? WHERE COALESCE(user_id, '') = ? AND LOWER({column}) = LOWER(?)",
+                         (to_owner, from_owner or "", name))
+    return True
+
+
 def copy_demo(owner):
     """Copy the demo subjects this user doesn't have yet (with notes, MCQs and flashcards) into their account.
 

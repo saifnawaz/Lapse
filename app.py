@@ -443,6 +443,23 @@ def rename_subject(subject_id: int, body: NewSubject, uid: str = Depends(current
     return db.get_subject(db.create_subject(body.name, owner), uid, owner)
 
 
+@app.post("/subjects/{subject_id}/move")
+def move_subject(request: Request, subject_id: int, uid: str = Depends(current_user),
+                 owner: str | None = Depends(content_owner)):
+    """Admin only: move one of their subjects into the public demo, or (with X-Demo: 1) a demo subject
+    into their own subjects. Same rows and ids, so links and everyone's progress stay valid."""
+    if not is_admin(request):
+        raise HTTPException(403, "Only the admin can move subjects into or out of the demo.")
+    subject = db.get_subject(subject_id, owner=owner)
+    if subject is None:
+        raise HTTPException(404, "Subject not found.")
+    target = uid if owner is None else None
+    if not db.move_subject(subject["name"], owner, target):
+        where = "your subjects" if target else "the demo"
+        raise HTTPException(409, f'There is already a subject called "{subject["name"]}" in {where}. Rename one first.')
+    return db.get_subject(subject_id, uid, target)
+
+
 @app.get("/subjects/{subject_id}")
 def get_subject(subject_id: int, uid: str = Depends(current_user), owner: str | None = Depends(content_owner)):
     """Subject overview: the summary plus this user's 3 weakest topics."""
