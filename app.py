@@ -73,18 +73,18 @@ study_ai.before_call = spend_ai_call
 
 @asynccontextmanager
 async def lifespan(app):
-    db.init_db()  # runs once when the server starts
+    # Local SQLite: create/upgrade tables on start. Postgres: skipped, so cold starts don't pay
+    # for ~10 CREATE TABLE round trips; run "python db.py" (or migrate_to_postgres.py) once instead.
+    if not db.is_postgres():
+        db.init_db()
     yield
 
 
 app = FastAPI(title="Lapse", lifespan=lifespan)  # Vercel's FastAPI preset serves this "app"
 
-# On Vercel (which sets VERCEL=1) the disk is read-only, so Postgres is required. Tables are
-# created here, once per cold start, in case the platform doesn't run the lifespan startup.
-if os.getenv("VERCEL"):
-    if not db.is_postgres():
-        raise RuntimeError("DATABASE_URL is not set. On Vercel the disk is read-only, so Postgres is required.")
-    db.init_db()
+# On Vercel (which sets VERCEL=1) the disk is read-only, so Postgres is required.
+if os.getenv("VERCEL") and not db.is_postgres():
+    raise RuntimeError("DATABASE_URL is not set. On Vercel the disk is read-only, so Postgres is required.")
 
 
 @app.get("/health")

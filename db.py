@@ -172,6 +172,8 @@ POSTGRES_SCHEMA = [
 
 
 def init_db():
+    """Create missing tables. The app runs this on start only for SQLite; for Postgres run it once:
+    python db.py"""
     with connect() as conn:
         for statement in POSTGRES_SCHEMA if conn.pg else SQLITE_SCHEMA:
             conn.execute(statement)
@@ -753,3 +755,8 @@ def count_ai_call(user_id):
                ON CONFLICT (user_id, day) DO UPDATE SET calls = ai_quota.calls + 1""",
             (user_id, utc_day()),
         )
+
+
+if __name__ == "__main__":  # one-time schema setup, e.g. against the production DATABASE_URL
+    init_db()
+    print("Schema ready:", "postgres" if is_postgres() else DB_PATH)

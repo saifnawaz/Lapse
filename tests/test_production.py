@@ -53,3 +53,12 @@ def test_health_when_database_is_down(client, monkeypatch):
     r = client.get("/health")
     assert r.status_code == 503
     assert r.json() == {"ok": False, "db": "sqlite"}
+
+
+def test_startup_skips_schema_setup_on_postgres(monkeypatch):
+    calls = []
+    monkeypatch.setattr(app_module.db, "init_db", lambda: calls.append(1))
+    monkeypatch.setattr(app_module.db, "is_postgres", lambda: True)
+    with TestClient(app_module.app):
+        pass
+    assert calls == []
