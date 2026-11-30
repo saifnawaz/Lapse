@@ -58,6 +58,13 @@ MCQ = ('{"question": str, "options": [4 str], "answer": index 0-3 of the correct
 CARD = '{"front": question or term, "back": 1-2 sentence answer, "subtopic": str}'
 
 
+# Every prompt asks for math in LaTeX (the page renders it with KaTeX). Also for PDFs whose formulas are images.
+MATH = (r"Math in LaTeX: inline $...$, block $$...$$, e.g. $p \land q \to r$, $\neg p$, $A \cup B$, $x \in A$, "
+        r"$\overline{A}B + A\overline{B}$, $\frac{a}{b}$, $x^{2}$, $$\begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}$$. "
+        r"Formulas shown as images in the PDF too. Plain words stay plain, never inside $. "
+        r"In JSON strings double every backslash: \\land, row break \\\\.")
+
+
 def lit(text):
     """Escape { } so a JSON shape can sit inside a str.format() template."""
     return text.replace("{", "{{").replace("}", "}}")
@@ -67,29 +74,30 @@ PROMPT = f"""You are a study assistant for a university student. From the study 
 {{"subject": course name, "topic": short title, "notes": [8-12 bullets], "mcqs": [exactly 5 MCQ], "flashcards": [8-10 card]}}
 MCQ = {MCQ}
 card = {CARD}
-Simple English, keep formulas. Questions test understanding, not copied lines. Cards cover key definitions, formulas and ideas."""
+Simple English, keep formulas. Questions test understanding, not copied lines. Cards cover key definitions, formulas and ideas.
+{MATH}"""
 
 FLASHCARD_PROMPT = """{source}
 Return JSON {{"flashcards": [8-10 NEW card]}}, card = """ + lit(CARD) + """
-Cover key definitions, formulas and ideas; keep formulas. Don't repeat or rephrase these:
+Cover key definitions, formulas and ideas; keep formulas. """ + lit(MATH) + """ Don't repeat or rephrase these:
 {existing}
 {notes}"""
 
 MCQ_PROMPT = """{source}
 Return JSON {{"mcqs": [5 NEW MCQ]}}, MCQ = """ + lit(MCQ) + """
-Test understanding, not copied lines. Don't repeat or rephrase these:
+Test understanding, not copied lines. """ + lit(MATH) + """ Don't repeat or rephrase these:
 {existing}
 {notes}"""
 
 EXPLAIN_PROMPT = """Explain "{subtopic}" ({subject}) to a university student, using the material below.
-Clear, simple English: short sentences, everyday words, define every technical term.
+Clear, simple English: short sentences, everyday words, define every technical term. """ + lit(MATH) + """
 Return JSON {{"explanation": [2-4 short paragraphs], "example": {{"problem": str, "solution": step-by-step str}}, "key_points": [exactly 3 str]}}
 {notes}"""
 
 PRACTICE_PROMPT = """Write {total} NEW MCQs for a university student who is weak in these topics (questions per topic):
 {plan}
 Return JSON {{"mcqs": [MCQ]}}, MCQ = """ + lit(MCQ) + """
-"subtopic" is one of the topics above, spelled the same. Simple English; test understanding.
+"subtopic" is one of the topics above, spelled the same. Simple English; test understanding. """ + lit(MATH) + """
 Don't repeat or rephrase these:
 {existing}
 {notes}"""
@@ -100,6 +108,7 @@ Question: {question}
 Student's choice: {chosen}
 Correct answer: {answer}
 In 3-4 short sentences of clear, simple English, say why their choice is wrong and why the correct one is right.
+""" + lit(MATH) + """
 JSON: {{"why": str}}"""
 
 
@@ -109,6 +118,17 @@ class GenerationError(Exception):
 
 class BadResponse(ValueError):
     """The model answered, but not in the shape we asked for."""
+
+
+# $...$ or $$...$$ inside one JSON string (no quote in between), and a single backslash before a letter.
+MATH_SPAN = re.compile(r'\$\$[^"$]+\$\$|\$[^"$]+\$')
+LONE_BACKSLASH = re.compile(r"(?<!\\)\\(?=[A-Za-z])")
+
+
+def fix_latex_escapes(raw):
+    r"""Repair LaTeX the model forgot to escape in its JSON: in math, "\neg" would load as a newline + "eg"
+    and "\land" would not load at all. A lone backslash before a letter is doubled; "\\land" stays."""
+    return MATH_SPAN.sub(lambda m: LONE_BACKSLASH.sub(r"\\\\", m.group()), raw)
 
 
 def unwrap(data):
@@ -245,7 +265,7 @@ def ask(client, model, contents, validate, feature="generate"):
             model=model, contents=contents, config=config_for(feature, thinking=False))
     log_usage(feature, model, response)  # before checking: a bad answer still cost tokens
     try:
-        data = unwrap(json.loads(response.text))
+        data = unwrap(json.loads(fix_latex_escapes(response.text)))
     except json.JSONDecodeError:
         # MAX_TOKENS here means the answer was cut off: the feature's max_tokens is too small.
         candidates = getattr(response, "candidates", None) or [None]
