@@ -1541,11 +1541,6 @@ function brandMark() {
 
 function showLanding() {
   setBreadcrumb([]);
-  // Desktop header on this page: Privacy, and "Try the demo" for a guest (CSS swaps it in for the usual nav).
-  setChildren(document.getElementById("landing-nav"),
-    el("a", { href: "#/privacy" }, "Privacy"),
-    signedIn() ? null : btn("secondary", "Try the demo", { href: "/demo", small: true }));
-  const previews = el("div", { class: "preview-grid" });
   const points = [
     "Upload a lecture PDF and get notes, MCQs and flashcards from it.",
     "Every answer is tracked, so your weak topics come up first.",
@@ -1574,73 +1569,7 @@ function showLanding() {
             btn("secondary", "Try the demo", { href: "/demo" })),
           el("p", { class: "muted landing-note" }, "No account needed. Progress stays in this browser."),
           el("p", { class: "landing-legal" }, "We only use your name and email to sign you in. ",
-            el("a", { href: "#/privacy" }, "Privacy")))),
-    section("previews",
-      el("div", { class: "section-head" }, el("h2", { class: "h2" }, "What it looks like")),
-      previews));
-  previewData().then((d) => setChildren(previews, previewPanels(d)));
-}
-
-// "What it looks like": live pieces of the app with a demo note's real flashcard and question.
-// The progress counts are an example (a new visitor has no answers yet); the topic names come from the note.
-const PREVIEW_FALLBACK = {
-  front: "When is $p \\to q$ false?",
-  back: "Only when $p$ is true and $q$ is false.",
-  question: "Which law turns $\\neg(p \\land q)$ into $\\neg p \\lor \\neg q$?",
-  options: ["De Morgan's law", "Distributive law", "Absorption law", "Double negation"],
-  answer: 0,
-  topics: [["Logic", 3, 7], ["Sets", 5, 8], ["Relations", 7, 8]],
-};
-
-async function previewData() {
-  try {
-    const pick = (await api("/notes")).find((n) => n.mcq_count && n.card_count);
-    const [note, cards] = await Promise.all([api(`/notes/${pick.id}`), api(`/notes/${pick.id}/cards`)]);
-    const q = note.mcqs[0];
-    const names = [...new Set(note.mcqs.map((m) => m.subtopic || note.topic))].slice(0, 3);
-    return {
-      front: cards[0].front, back: cards[0].back, question: q.question, options: q.options, answer: q.answer,
-      topics: names.length === 3 ? names.map((name, i) => [name, ...PREVIEW_FALLBACK.topics[i].slice(1)]) : PREVIEW_FALLBACK.topics,
-    };
-  } catch {
-    return PREVIEW_FALLBACK; // no demo note, or the server is down
-  }
-}
-
-function previewPanels(d) {
-  const panel = (caption, line, ...body) => el("div", { class: "card preview" },
-    label(caption), el("p", { class: "muted preview-line" }, line), body);
-
-  // Flashcard: hover (or tap, or focus) shows the answer.
-  const card = el("button", { type: "button", class: "preview-flash", "aria-pressed": "false",
-    "aria-label": "Flashcard: show the answer" },
-  el("span", { class: "pf-front" }, label("Question"), el("span", { class: "pf-text" }, rich(d.front))),
-  el("span", { class: "pf-back" }, label("Answer"), el("span", { class: "pf-text" }, rich(d.back))));
-  card.addEventListener("click", () => card.setAttribute("aria-pressed", String(card.classList.toggle("flipped"))));
-
-  // Quiz: as it looks right after a wrong answer.
-  const wrong = d.answer === 0 ? 1 : 0;
-  const mark = (ok) => el("span", { class: `mark ${ok ? "ok" : "no"}` }, icon(ok ? "check" : "x"));
-  const options = d.options.slice(0, 4).map((text, i) =>
-    el("div", { class: `option${i === wrong ? " selected" : ""}${i === d.answer ? " correct" : ""}` },
-      el("span", { class: "option-key num" }, LETTERS[i]),
-      el("span", { class: "option-text" }, rich(text)),
-      i === wrong ? mark(false) : i === d.answer ? mark(true) : null));
-
-  return [
-    panel("Flashcards", "Hover or tap to flip. Cards come back right before you'd forget them.",
-      card,
-      el("div", { class: "btn-row" },
-        btn("secondary", "Forgot", { small: true, disabled: true }, null),
-        btn("primary", "Remembered", { small: true, disabled: true }, null))),
-    panel("Quiz", "Every answer shows what was right, and why yours wasn't.",
-      el("p", { class: "preview-question" }, rich(d.question)),
-      el("div", { class: "options" }, options)),
-    panel("Progress", "Your weakest topics first, from your own answers.",
-      el("ol", { class: "preview-topics" }, d.topics.map(([name, correct, total]) => el("li", {},
-        el("div", { class: "pt-head" }, el("b", {}, name), el("span", { class: "muted num" }, `${correct} of ${total} correct`)),
-        bar(Math.round((100 * correct) / total)))))),
-  ];
+            el("a", { href: "#/privacy" }, "Privacy")))));
 }
 
 function showPrivacy() {
